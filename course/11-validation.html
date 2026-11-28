@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>스케줄을 믿는 근거 · VLIW 컴파일러 교재</title>
+<link rel="stylesheet" href="assets/course.css">
+<link rel="stylesheet" href="assets/w-core.css">
+<link rel="stylesheet" href="assets/w-accel.css">
+<meta name="book-source-commit" content="76933671f1b8ea76f4538c73a38dd5d4045189b3"></head>
+<body>
+<div class="layout">
+  <aside class="sidebar" aria-label="목차"></aside>
+  <button class="menu-btn" type="button" aria-label="목차 열기">☰ 목차</button>
+  <main>
+    <article class="content">
+      <div class="kicker">IV. 탐색과 검증 · 11장</div>
+      <h1>스케줄을 믿는 근거: 검사기는 무엇을 보장하고 무엇을 놓치는가</h1>
+      <p class="lede">scheduler가 자기 예약표로 자기 결과를 검사하면, 예약표에 든 버그는 검사도 통과합니다. toy는 그래서 검사기를 따로 둡니다. 그런데 그 검사기에도 리뷰에서 발견된 허점이 있습니다. x0에 쓴 값을 아무도 읽기 전에 다른 작업이 덮어써도 toy의 정적 검사는 통과합니다. 이 장은 검사마다 무엇을 보장하는지 표로 나누고, 그 허점을 재현하고 고칩니다.</p>
+
+      <dl class="chapter-meta">
+        <dt>선행</dt><dd><a href="04-list-scheduling.html">4장</a>의 예약표와 list scheduling, <a href="06-registers.html">6장</a>의 값의 수명과 interval 할당, <a href="08-tiles.html">8장</a>의 작업·두 종류의 edge, <a href="09-async.html">9장</a>의 token과 다섯 가지 검사</dd>
+        <dt>목표</dt><dd>toy의 각 검사가 보장하는 것과 보장하지 않는 것을 구분한다. 일부러 망가뜨린 스케줄(corruption test)로 검사기를 시험한다. 구간 겹침 검사와 값 수명 검사의 차이를 반례로 보이고, 값 수명 검사를 명세한다. translation validation의 구조와 그것이 가정하는 것을 설명한다.</dd>
+        <dt>범위 밖</dt><dd>검사기 자체의 기계 증명(Coq 등), RTL·실리콘 검증, 최적성 주장(<a href="10-search.html">10장</a>)</dd>
+        <dt>toy</dt><dd><a href="../vliw_lab/schedule.py"><code>schedule.py</code></a>(<code>validate</code>), <a href="../vliw_lab/modulo.py"><code>modulo.py</code></a>(<code>validate_modulo</code>), <a href="../vliw_lab/simulate.py"><code>simulate.py</code></a>, <a href="../vliw_lab/registers.py"><code>registers.py</code></a>, <a href="../vliw_lab/accelerator.py"><code>accelerator.py</code></a>(<code>validate_timeline</code>, <code>execute_tiles</code>), <code>python3 -m unittest discover -s tests -v</code></dd>
+      </dl>
+
+      <h2 id="own-ledger">자기 장부로 자기를 검사하면</h2>
+      <p>toy의 list scheduler는 자원 사용을 장부 <code>used</code>에 적어 가며 스케줄을 만듭니다. <code>fits()</code>로 빈자리를 묻고 <code>reserve()</code>로 자리를 예약합니다. 이 장부에 버그가 있다고 해 봅시다. 예를 들어 <code>reserve()</code>가 op의 발행 cycle만 기록하고 offset 2에 있는 writeback 포트 사용을 빠뜨린다면, scheduler는 그 포트가 비어 있다고 믿고 충돌하는 op를 넣습니다. 같은 장부를 다시 읽어 "충돌 없음"을 확인하면 검사도 통과합니다. 버그가 장부에 있으니 장부로 검사해서는 찾을 수 없습니다.</p>
+      <p>toy의 검사기 <code>validate()</code>는 scheduler의 장부를 받지 않습니다. 결과로 나온 발행 cycle만 받아, 기계 모델에서 각 op의 예약표를 다시 읽어 cycle마다 자원 점유를 처음부터 다시 쌓습니다. <span class="ev ev-src">소스</span> <a href="../vliw_lab/schedule.py"><code>schedule.py</code></a>의 설명은 "모든 절대 자원 점유를 다시 구성한다. scheduler를 믿지 않는다"입니다. 작은 예로 확인할 수 있습니다. add는 latency 3에 writeback 포트 WB를 offset 2에서, mul은 latency 2에 WB를 offset 1에서 쓰고, WB는 하나뿐입니다. add를 0에, mul을 1에 발행하면 두 op가 cycle 2에 WB를 함께 씁니다.</p>
+      <pre><code>validate(ops, (), m, Schedule({'a': 0, 'b': 1}))
+LabError: resource WB at cycle 2: ['a', 'b'], capacity=1</code></pre>
+      <p><span class="ev ev-toy">toy</span> 이 경우는 <code>tests/test_core.py</code>의 <code>test_offset_resource_conflict</code>에 들어 있습니다. 발행 cycle 0과 1은 다르므로 "같은 cycle에 같은 slot을 쓰는가"만 보는 검사는 이 충돌을 놓칩니다.</p>
+      <div class="callout warn"><span class="label">독립성은 부분적이다</span>
+        <p><code>validate()</code>와 list scheduler는 둘 다 <code>model.reservations()</code>로 기계 모델을 읽습니다. 기계 모델의 숫자가 틀렸거나 <code>reservations()</code>에 버그가 있으면 둘이 같은 실수를 공유합니다. 그래서 toy의 테스트에는 <code>validate()</code>, <code>fits()</code>, <code>reservations()</code>를 쓰지 않고 시작 시각을 전부 나열해 최적값을 구하는 비교(<code>test_against_independent_cartesian_enumeration</code>)가 따로 있습니다. 이 비교는 예약 코드의 버그로부터는 독립적이지만, latency 숫자는 같은 기계 모델에서 읽으므로 모델의 숫자가 틀린 경우는 잡지 못합니다. 검사기를 따로 두는 목적은 같은 가정을 공유하는 경로를 줄이는 것이고, 완전히 없애지는 못합니다.</p>
+      </div>
+
+      <h2 id="claims">검사마다 다른 보장</h2>
+      <p>"검사를 통과했다"는 말은 어떤 검사를 통과했는지 함께 말해야 뜻이 정해집니다. toy의 검사 여섯 가지가 각각 무엇을 확인하고, 무엇을 확인하지 않으며, 무엇을 믿고 있는지 정리하면 다음과 같습니다.</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr><th>검사(toy 함수)</th><th>확인하는 것</th><th>확인하지 않는 것</th><th>믿고 있는 것</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>유한 스케줄 검사<br><code>schedule.validate</code></td>
+              <td>주어진 의존 그래프의 edge latency, cycle별 자원 점유(issue width, slot, bank, offset 점유)</td>
+              <td>그래프가 프로그램 의미를 빠짐없이 담았는지, 결과 값이 맞는지</td>
+              <td>기계 모델(latency, 예약표), 의존 그래프 추출 <code>dependencies()</code></td>
+            </tr>
+            <tr>
+              <td>modulo 검사<br><code>modulo.validate_modulo</code></td>
+              <td>무한 반복 모델에서 <code>s(v) − s(u) ≥ ℓ − d·II</code>, residue별 자원 demand</td>
+              <td>prologue/epilogue 생성, 물리 레지스터, MVE, 짧은 trip count</td>
+              <td>loop body와 distance가 옳다는 것</td>
+            </tr>
+            <tr>
+              <td>차분 실행(differential execution)<br><code>simulate.differential_check</code></td>
+              <td>주어진 입력에서 timed 실행(완료 먼저, 그다음 읽기)과 순차 reference의 최종 메모리가 같음</td>
+              <td>다른 입력, 모든 입력에 대한 증명</td>
+              <td>두 interpreter가 함께 쓰는 연산 의미 <code>evaluate()</code>, reference가 원본 프로그램이라는 것</td>
+            </tr>
+            <tr>
+              <td>할당 검사<br><code>registers.validate_allocation</code></td>
+              <td>같은 레지스터를 받은 수명 구간이 겹치지 않음</td>
+              <td>수명 구간 자체가 옳은지, spill, ABI</td>
+              <td><code>live_intervals()</code>의 보수 계약(발행부터 목적지 점유)</td>
+            </tr>
+            <tr>
+              <td>가속기 타임라인 검사<br><code>accelerator.validate_timeline</code></td>
+              <td>token 순서(소비자는 생산자 완료 뒤 시작), 엔진마다 한 작업, 실행 구간이 겹치는 같은 버퍼 접근(쓰기 포함) 없음</td>
+              <td>값 수명(아래 절), 실제 메모리 가시성</td>
+              <td>token = 모든 엔진에 보이는 완료된 쓰기</td>
+            </tr>
+            <tr>
+              <td>큐 실행기<br><code>queues.run_queues</code></td>
+              <td>주어진 명령 흐름과 FIFO 깊이에서 완료 또는 교착</td>
+              <td>다른 흐름, 모든 프로그램의 진행성</td>
+              <td>순서대로 투입, 엔진당 실행 슬롯 하나</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>가속기 쪽에는 정적 검사 말고도 실행기 <code>execute_tiles()</code>가 있습니다. 작업마다 입력을 시작 시각에 읽고 결과를 완료 시각에 버퍼에 쓰며, 버퍼 값에 타일 번호 tag를 붙입니다. 소비자가 엉뚱한 타일의 값을 읽으면 그 자리에서 거부합니다. 정적 검사가 타임라인의 모양을 보는 것과 달리, 이 실행기는 주어진 타임라인 하나를 실제로 돌려 보는 동적 검사입니다. <code>check_tiles()</code>는 이 실행 결과를 독립적으로 유도한 닫힌 식 <code>reference_tiles()</code>와 비교합니다. 두 interpreter가 같은 연산 함수를 공유하는 약점을 닫힌 식이 보완합니다.</p>
+
+      <details class="predict">
+        <summary>먼저 계산해 보기: AXPY의 상수 a를 3에서 4로 잘못 바꾸는 "최적화"가 있다고 하자. 위 표의 검사 중 무엇이 이 버그를 잡는가?</summary>
+        <p>유한 스케줄 검사는 통과합니다. 그래프의 모양과 latency가 그대로이기 때문입니다. 차분 실행도 <em>바뀐 프로그램을 reference로 쓰면</em> 통과합니다. toy에서 <code>differential_check(axpy(4, a=4), …)</code>는 y = [11, 15, 19, 23]으로 PASS입니다. 원본 프로그램의 reference와 비교해야 y = [10, 13, 16, 19]와 달라 잡힙니다. <span class="ev ev-calc">계산</span> 즉 차분 실행이 무엇을 보장하는지는 reference가 무엇인지에 달려 있습니다. 식을 기호로 비교하면(3·x + 7 대 4·x + 7) 입력을 고르지 않고도 두 식이 같은 함수가 아님을 압니다. 반대로 차분 실행은 x = 0만 시험하면 이 버그를 놓칩니다.</p>
+      </details>
+
+      <h2 id="corruption">일부러 망가뜨리기</h2>
+      <p>검사기가 아무것도 거부하지 않는 함수라도 올바른 스케줄에 대한 테스트는 모두 통과합니다. 검사기를 시험하려면 틀린 입력을 만들어 거부되는지 봐야 합니다. toy에는 다음 여섯 가지 손상 실험이 있습니다.</p>
+      <ol>
+        <li>AXPY 스케줄에서 M0를 cycle 1로 옮긴다.</li>
+        <li>L1을 cycle 0으로 옮긴다.</li>
+        <li>add의 writeback 예약 offset을 2로, mul의 offset을 1로 두고 add@0, mul@1로 발행한다.</li>
+        <li>수명 [0,3)과 [2,4)인 두 값에 같은 레지스터를 준다.</li>
+        <li>타일 파이프라인에서 버퍼 재사용 edge를 뺀다.</li>
+        <li>명목 계획은 그대로 두고 DMA 작업 시간만 늘린다.</li>
+      </ol>
+      <details class="predict">
+        <summary>먼저 계산해 보기: 각 손상을 어느 검사가 잡고, 어떤 메시지를 낼까?</summary>
+        <div class="tbl-wrap">
+          <table>
+            <thead>
+              <tr><th>손상</th><th>잡는 검사</th><th>toy 메시지</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>1. M0 → cycle 1</td><td>유한 스케줄 검사(의존)</td><td><code>dependence L0-&gt;M0: need gap 2, got 1</code></td></tr>
+              <tr><td>2. L1 → cycle 0</td><td>유한 스케줄 검사(자원)</td><td><code>resource LD at cycle 0: ['L0', 'L1'], capacity=1</code></td></tr>
+              <tr><td>3. WB offset</td><td>유한 스케줄 검사(offset 점유)</td><td><code>resource WB at cycle 2: ['a', 'b'], capacity=1</code></td></tr>
+              <tr><td>4. 겹치는 레지스터</td><td>할당 검사</td><td><code>register overlap: a, b</code></td></tr>
+              <tr><td>5. 재사용 edge 제거</td><td>타임라인 검사(구간 겹침)</td><td><code>buffer lifetime conflict T0, L2: [('x0', 'r', 'w')]</code></td></tr>
+              <tr><td>6. DMA 시간만 증가</td><td>타임라인 검사(token)</td><td><code>completion token L0-&gt;T0: done=9, start=4</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><span class="ev ev-toy">toy</span> 여섯 메시지는 모두 직접 실행해 확인한 출력입니다. 1·2는 저장한 스케줄 JSON을 고쳐 <code>--schedule-input</code>으로, 5·6은 <code>accelerator --drop-reuse</code>와 <code>accelerator --mode static --jitter</code>로, 3·4는 단위 테스트로 재현할 수 있습니다.</p>
+      </details>
+      <div class="callout try"><span class="label">직접 해 보기 · 손상 1과 2</span>
+        <pre><code>python3 -m vliw_lab axpy --n 2 --save-schedule s.json
+# s.json에서 "M0": 2 를 "M0": 1 로 고친 뒤
+python3 -m vliw_lab axpy --n 2 --schedule-input s.json
+REJECTED: dependence L0-&gt;M0: need gap 2, got 1
+# 원래대로 돌리고 "L1": 1 을 "L1": 0 으로 고친 뒤
+REJECTED: resource LD at cycle 0: ['L0', 'L1'], capacity=1</code></pre>
+      </div>
+      <p>손상 실험이 증명하는 것은 좁습니다. 검사기가 <em>이</em> 틀린 입력을 거부한다는 것뿐입니다. 다른 틀린 입력을 통과시키지 않는다는 보장은 없습니다. 손상을 체계적으로 많이 만들어 검사기가 각각을 거부하는지 보는 방법을 mutation testing이라고 부르는데, 그래도 만든 손상의 종류만큼만 안심할 수 있습니다. 손상 5가 그 경계를 보여 줍니다. 재사용 edge를 뺀 스케줄은 거부되었지만, 거부된 이유는 L2와 T0의 실행 구간이 <em>마침</em> 겹쳤기 때문입니다. 구간이 겹치지 않게 손상을 만들면 결과가 달라집니다.</p>
+
+      <h2 id="gap">구간 겹침은 값 수명이 아니다</h2>
+      <p>리뷰에서 찾은 반례는 다음과 같습니다. 타일 2개, 버퍼 1개, 재사용 edge 없음으로 작업 그래프를 만들고 타임라인을 손으로 정합니다.</p>
+      <div class="math">L0 [0,4)    x0에 타일 0을 씀
+L1 [4,8)    x0에 타일 1을 씀   ← 타일 0이 아직 읽히지 않았는데 덮어씀
+T0 [8,14)   x0에서 타일 0을 읽으려 함
+V0 [14,16)  S0 [16,19)  T1 [19,25)  V1 [25,27)  S1 [27,30)</div>
+      <figure>
+        <svg viewBox="0 0 670 188" role="img" aria-label="gap 시나리오">
+          <line x1="78" y1="24" x2="78" y2="154" stroke="var(--line)" stroke-width="1"/>
+          <text x="78" y="170" font-size="12" text-anchor="middle" fill="var(--ink-3)">0</text>
+          <line x1="258" y1="24" x2="258" y2="154" stroke="var(--line)" stroke-width="1"/>
+          <text x="258" y="170" font-size="12" text-anchor="middle" fill="var(--ink-3)">5</text>
+          <line x1="438" y1="24" x2="438" y2="154" stroke="var(--line)" stroke-width="1"/>
+          <text x="438" y="170" font-size="12" text-anchor="middle" fill="var(--ink-3)">10</text>
+          <line x1="618" y1="24" x2="618" y2="154" stroke="var(--line)" stroke-width="1"/>
+          <text x="618" y="170" font-size="12" text-anchor="middle" fill="var(--ink-3)">15</text>
+          <text x="366.0" y="186" font-size="12" text-anchor="middle" fill="var(--ink-3)">cycle</text>
+          <text x="70" y="41.0" font-size="12" text-anchor="end" fill="var(--ink)">LOAD</text>
+          <text x="70" y="67.0" font-size="12" text-anchor="end" fill="var(--ink)">TENSOR</text>
+          <text x="70" y="93.0" font-size="12" text-anchor="end" fill="var(--ink)">VECTOR</text>
+          <text x="70" y="119.0" font-size="12" text-anchor="end" fill="var(--ink)">STORE</text>
+          <text x="70" y="145.0" font-size="12" text-anchor="end" fill="var(--ink)">x0</text>
+          <rect x="79" y="27" width="142" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="150.0" y="41.0" font-size="12" text-anchor="middle" fill="var(--ink)">L0</text>
+          <rect x="367" y="53" width="214" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="474.0" y="67.0" font-size="12" text-anchor="middle" fill="var(--ink)">T0</text>
+          <rect x="583" y="79" width="70" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="618.0" y="93.0" font-size="12" text-anchor="middle" fill="var(--ink)">V0</text>
+          <rect x="223" y="27" width="142" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="294.0" y="41.0" font-size="12" text-anchor="middle" fill="var(--ink)">L1</text>
+          <rect x="79" y="131" width="502" height="20" rx="3" fill="var(--c-hl)" fill-opacity="0.30" stroke="var(--c-hl)" stroke-width="1.5"/>
+          <text x="330.0" y="145.0" font-size="12" text-anchor="middle" fill="var(--ink)">L0의 값: 정의 0 → 마지막 사용 14</text>
+          <line x1="222" y1="24" x2="222" y2="154" stroke="var(--warn)" stroke-width="1.5" stroke-dasharray="4 3"/>
+          <text x="225" y="16" font-size="12" fill="var(--warn)">L1이 x0에 쓰기 시작</text>
+        </svg>
+        <figcaption>그림 11.1 gap 시나리오의 처음 16 cycle. L0, L1, T0의 실행 구간은 서로 겹치지 않습니다. 맨 아래 줄은 타일 0 값의 수명, 즉 L0가 쓰기 시작한 0부터 T0가 읽기를 마치는 14까지입니다. L1의 쓰기 [4,8)가 그 안에 들어 있습니다.</figcaption>
+      </figure>
+      <p>toy의 두 검사를 차례로 적용합니다.</p>
+      <ul>
+        <li><code>validate_timeline()</code>: token 검사는 통과합니다. T0는 L0(4에 완료)를, T1은 L1(8에 완료)을 기다리고 둘 다 그 뒤에 시작합니다. 엔진 검사도 통과합니다. L0와 L1은 같은 LOAD 엔진에서 연달아 실행됩니다. 버퍼 검사는 "실행 구간이 겹치는 두 작업"만 비교하는데, L1 [4,8)과 T0 [8,14)는 반열린 구간이라 겹치지 않습니다. <strong>통과.</strong></li>
+        <li><code>execute_tiles()</code>: cycle 8에 L1의 완료가 먼저 반영되어 x0에는 타일 1이 있습니다. 같은 cycle에 시작한 T0는 타일 0이 아닌 tag를 만나 거부합니다. <strong><code>T0: stale/unavailable tile in x0</code></strong></li>
+      </ul>
+      <p><span class="ev ev-toy">toy</span> 두 결과는 <code>tile_tasks(tiles=2, buffers=1, reuse_edges=False)</code>와 위 시작 시각으로 직접 재현한 것입니다. 정적 검사의 오류 메시지는 "buffer lifetime conflict"라는 이름을 쓰지만, 코드가 실제로 비교하는 것은 두 작업의 실행 구간입니다. <span class="ev ev-src">소스</span> <a href="../vliw_lab/accelerator.py"><code>validate_timeline</code></a>은 <code>max(start_a, start_b) &lt; min(end_a, end_b)</code>인 쌍만 검사합니다.</p>
+
+      <div class="widget" data-widget="tiles" data-scenario="gap"></div>
+      <div class="callout try"><span class="label">직접 해 보기</span>
+        <p>이 위젯은 gap 시나리오의 고정 타임라인을 보여 줍니다. <strong>구간 겹침 검사(toy validate_timeline)</strong>는 통과하고, <strong>값 수명 검사(정의→마지막 사용)</strong>와 <strong>수치 실행</strong>은 실패하는지 확인하세요. 값 수명 검사 줄에는 <code>L1 쓰기 [4,8)가 x0의 tile 0 값 수명 [0,14)과 겹침 (정의 L0 → 마지막 사용 T0)</code>가 나옵니다. 버퍼 줄에서 값 수명 위반 구간이 어디에 표시되는지도 보세요. 다른 위젯에서 같은 시나리오를 보려면 <strong>검사 허점 재현</strong> 버튼을 누르고, 돌아오려면 <strong>원래 설정으로</strong>를 누릅니다.</p>
+      </div>
+
+      <h3>두 질문의 차이</h3>
+      <p>구간 겹침 검사가 묻는 것은 "두 접근이 같은 시각에 일어나는가"입니다. 이것은 9장의 다섯 검사 중 소유권에 해당합니다. 값 수명 검사가 묻는 것은 "어떤 값이 쓰인 순간부터 마지막으로 읽히는 순간까지, 다른 누가 그 자리에 쓰는가"입니다. 시간 수명에 해당합니다. 6장에서 레지스터 할당 검사는 처음부터 두 번째 질문을 물었습니다. 레지스터의 수명 구간 [정의, 마지막 사용]이 겹치는 값에는 같은 레지스터를 주지 않습니다. toy의 버퍼 검사는 버퍼에 대해서는 그 질문을 묻지 않았습니다.</p>
+      <div class="callout def"><span class="label">정의 · 버퍼 값의 수명(buffer value lifetime)</span>
+        <p>버퍼 b에 값을 쓰는 작업 w와, 그 값을 읽기로 되어 있는 작업들 R(w, b)가 있을 때, 그 값의 수명은 다음 반열린 구간입니다.</p>
+        <div class="math">live(w, b) = [ start(w),  max( end(w), max_{r ∈ R(w,b)} end(r) ) )</div>
+        <p>시작은 쓰기가 끝나는 시각이 아니라 <em>시작하는</em> 시각입니다. DMA처럼 작업 내내 조금씩 쓰는 생산자가 있기 때문입니다. 끝은 reader의 끝입니다. toy가 reader를 작업 내내 읽는 것으로 보는 보수 계약(8장)과 맞춘 것입니다.</p>
+      </div>
+
+      <h3>고치는 방법</h3>
+      <p>검사를 하나 더합니다. 규칙은 세 줄입니다.</p>
+      <ol>
+        <li><strong>버전 만들기.</strong> 각 reader r과 r이 읽는 버퍼 b에 대해, r이 읽기로 되어 있는 생산자 w는 r의 데이터 준비 edge 중 b에 쓰는 작업 하나입니다. toy의 그래프에서는 T(k)의 x 생산자가 L(k), V(k)의 y 생산자가 T(k), S(k)의 y 생산자가 V(k)입니다. 하나로 정해지지 않으면 그것 자체를 오류로 보고합니다.</li>
+        <li><strong>수명 계산.</strong> 각 (w, b)에 대해 위 정의대로 live(w, b)를 구합니다. 읽는 작업이 없는 쓰기는 자기 실행 구간만 수명으로 봅니다.</li>
+        <li><strong>다른 쓰기 거부.</strong> w가 아니면서 b에 쓰는 작업 u의 실행 구간이 live(w, b)와 겹치면 거부합니다. 단 u가 그 값의 reader이기도 하고(제자리 갱신), 다른 reader가 모두 u가 시작하기 전에 끝났다면 허용합니다. u가 그 값의 마지막 reader여야 한다는 뜻입니다.</li>
+      </ol>
+      <p>V는 y를 읽고 같은 y에 새 값을 씁니다(<code>rw</code>). V는 T가 쓴 값의 유일한 reader이므로 3번 규칙의 예외에 해당하고, 동시에 새 버전의 writer가 됩니다. 이 예외가 없으면 제자리 갱신을 모두 거부하게 됩니다. 반대로 예외를 "reader이기만 하면 허용"으로 넓히면, 다른 reader가 아직 읽는 동안 제자리 갱신이 값을 덮어쓰는 경우를 놓칩니다. toy 그래프에는 버전마다 reader가 하나뿐이라 두 규칙의 결과가 같지만, 일반 그래프에서는 다릅니다.</p>
+      <p>gap 시나리오에 적용하면 live(L0, x0) = [0, 14)이고, x0에 쓰는 다른 작업 L1의 [4, 8)이 그 안에 있으므로 거부됩니다. 재사용 edge를 뺀 8장의 스케줄도 live(L0, x0) = [0, 10) 안의 L2 [8, 12) 때문에 거부됩니다. 기본 45, 공유 DMA 49, 버퍼 1개 70, 버퍼 3개 45, seed 7 token 실행 64의 다섯 타임라인은 모두 통과합니다. <span class="ev ev-calc">계산</span> 저자가 이 규칙을 따로 구현해 일곱 타임라인에 적용한 결과입니다. toy 파일은 고치지 않았습니다.</p>
+
+      <div class="callout key"><span class="label">핵심</span>
+        <p>기본 그래프에서는 이 허점이 드러나지 않습니다. 재사용 edge T(k) → L(k+B)가 다음 writer를 T(k)가 끝난 뒤, 즉 값의 수명이 끝난 뒤로 미루기 때문에, token 검사와 구간 겹침 검사만으로도 값 수명이 지켜집니다. 허점은 edge가 빠지거나 틀렸을 때만 드러납니다. 그리고 검사기가 필요한 때가 바로 그때입니다. scheduler나 그래프 생성기의 버그로 edge가 빠진 스케줄을 잡으라고 검사기를 두는 것이기 때문입니다.</p>
+      </div>
+      <p><span class="ev ev-interp">해석</span> 이 반례는 검사기 설계의 일반적인 위험 하나를 보여 줍니다. 검사기를 만들 때 머릿속에 둔 "정상적인 스케줄"이 이미 그 성질을 만족하고 있으면, 검사기가 그 성질을 확인하지 않아도 모든 테스트가 통과합니다. 수치 실행의 tag 검사가 이 경우를 잡기는 했습니다. 하지만 그 검사는 주어진 타임라인 하나를 실제로 돌려 보는 동적 검사이고, 작업마다 어느 타일의 값을 읽어야 하는지를 tag로 붙여 주어야 쓸 수 있습니다. 또 어느 쓰기가 값을 덮어썼는지가 아니라 "틀린 tile"을 읽었다는 사실만 보고합니다.</p>
+
+      <h2 id="translation-validation">믿지 않는 최적화기와 검증된 검사기</h2>
+      <p>scheduler와 검사기를 나누는 구조를 끝까지 밀고 가면 translation validation이 됩니다. 최적화기(oracle)는 믿지 않습니다. 최적화기가 변환 결과를 제안하면, 검사기가 원래 코드와 결과가 같은 의미인지 확인하고, 같지 않으면 거부합니다. 증명이 필요한 것은 검사기 하나뿐이고, 최적화기는 휴리스틱이든 solver든 바꿔 끼울 수 있습니다.</p>
+      <p><span class="ev ev-paper">논문</span> Six, Boulmé, Monniaux의 "Certified and Efficient Instruction Scheduling: Application to Interlocked VLIW Processors"(OOPSLA 2020, <a href="https://doi.org/10.1145/3428197">doi:10.1145/3428197</a>)는 검증된 C 컴파일러 CompCert에 Kalray의 VLIW 코어(KVX)용 backend를 넣었습니다. 초록에 따르면 이전의 CompCert는 순차 의미의 명령어 집합만 지원했고 최적화를 위해 명령 순서를 바꾸지 않았으며, 이 backend가 확장 가능하고 효율적인 명령 스케줄링을 제공한 첫 CompCert backend입니다. 저자의 발표 영상 자막에 따르면 비신뢰 oracle이 스케줄을 제안하고, 검사기는 원래 basic block과 순서를 바꾼 basic block을 기호적으로 실행(symbolic execution)해 같은지 확인한 뒤, 마지막으로 각 bundle의 순차 의미와 병렬 의미가 같은지 확인합니다. (<a href="https://2020.splashcon.org/details/splash-2020-oopsla/5/Certified-and-efficient-instruction-scheduling">발표 페이지</a>, <a href="https://www-verimag.imag.fr/~boulme/videos/poster-oopsla20.srt">발표 자막</a>)</p>
+      <p><span class="ev ev-paper">논문</span> 후속 연구인 Six, Gourdin, Boulmé, Monniaux, Fasse, Nardino의 "Formally Verified Superblock Scheduling"(CPP 2022, <a href="https://popl22.sigplan.org/details/CPP-2022-papers/13/Formally-Verified-Superblock-Scheduling">발표 페이지</a>)은 범위를 superblock으로 넓혀 분기를 넘어 명령을 옮깁니다(<a href="07-regions.html">7장</a>). 초록에 따르면 비신뢰 oracle이 변환을 제안하고 인증된 검사기가 확인하며, 주 검사기는 register liveness를 고려한 superblock 사이의 시뮬레이션 검사이고 hash-consing을 쓰는 기호 실행에 기반합니다.</p>
+      <p>논문 제목의 "interlocked"에 이 구조의 전제가 들어 있습니다. <span class="ev ev-interp">해석</span> 하드웨어가 hazard에서 stall하는 기계에서는 latency를 잘못 가정한 스케줄이 느려질 뿐 틀리지 않습니다. 그래서 정확성 증명은 의미 동치만 다루면 되고, latency 모델은 증명할 필요가 없는 oracle 쪽에 둘 수 있습니다. 노출 파이프라인 기계에서는 다릅니다. 결과가 정확히 몇 cycle에 기록되는지가 의미의 일부이므로(2장의 EQ 모델), 검사기가 latency와 예약표 모델까지 믿어야 합니다. 그 모델이 하드웨어와 다르면 검증된 검사기도 틀린 코드를 통과시킵니다.</p>
+      <p>toy는 같은 책임 분리를 따르지만 검사기의 정확성을 증명하지 않았습니다. 그리고 10장의 solver가 "optimal"을 보고하는 것과 검사기가 sound하다는 것은 서로 다른 보장입니다. 앞의 것은 탐색 공간 안에서 더 좋은 해가 없다는 주장이고, 뒤의 것은 통과한 결과가 의미를 보존한다는 주장입니다.</p>
+
+      <h2 id="assumptions">검사기가 증명하는 것과 가정하는 것</h2>
+      <p>검사기를 통과한 스케줄도 세 가지를 믿고 있습니다. 각 가정이 깨지는 구체적인 경우를 함께 적습니다.</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr><th>가정</th><th>깨지는 경우</th><th>잡을 수 있는 방법</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>검사기가 옳다(soundness)</td><td>이 장의 gap: 값 수명을 보지 않는 버퍼 검사</td><td>손상 실험, 독립 구현과의 비교, 기계 증명</td></tr>
+            <tr><td>기계 모델이 하드웨어와 같다(model fidelity)</td><td>모델은 MUL latency 3, 실제 하드웨어는 4. 노출 파이프라인이면 소비자가 이전 값을 읽고, interlock이면 느려질 뿐입니다.</td><td>하드웨어 측정, RTL과의 co-simulation. 소프트웨어 검사만으로는 잡을 수 없습니다.</td></tr>
+            <tr><td>의존 그래프 추출이 옳다</td><td>toy의 <code>dependencies()</code>는 정확한 주소가 알려진 직선 코드만 다룹니다. 두 포인터가 같은 곳을 가리키는데 memory edge를 빠뜨리면, 스케줄 검사는 빠진 그래프에 대해 통과합니다.</td><td>두 포인터가 실제로 겹치는 입력으로 차분 실행, alias 분석의 별도 검증</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>스케줄 검사, 차분 실행, 기호 비교는 서로 다른 것을 잡습니다. 앞의 상수 바꾸기 예에서 스케줄 검사는 아무것도 보지 못했습니다. 차분 실행은 원본을 reference로 쓸 때 시험한 입력에서만 잡고, 기호 비교는 모든 입력에서 잡지만 연산 의미(예: 32비트 wrap-around)를 정확히 모델링해야 합니다. 거꾸로 스케줄 검사는 값이 우연히 맞는 자원 충돌도 잡습니다. 같은 bank를 두 번 쓰는 스케줄이 이번 입력에서 결과가 맞더라도, 실제 하드웨어에서는 한쪽 접근이 밀리거나 깨질 수 있습니다.</p>
+      <h3>"같은 의미"의 정식화</h3>
+      <p>의미 보존을 모든 입력에 대해 주장하려면 다음을 보여야 합니다. 허용된 모든 초기 메모리 m에 대해</p>
+      <div class="math">observe(run(source, m)) = observe(run(target, m))</div>
+      <p>toy의 32비트 unsigned 정수 모델은 결정적이고 미정의 동작이 없어서 이 등식으로 충분합니다. 일반 언어에서는 그렇지 않습니다. source가 미정의 동작(UB)을 하는 입력에서는 target이 무엇을 해도 됩니다. 결과가 여러 가지일 수 있는 프로그램이라면 target이 낼 수 있는 행동이 source가 허용하는 행동 안에 들어 있으면 됩니다. 이런 포함 관계를 refinement라고 부릅니다. <span class="ev ev-def">정의</span> 7장의 speculative load가 좋은 예입니다. source는 bounds check를 통과한 뒤에만 load하므로 fault가 없습니다. load를 check 앞으로 옮긴 target은 fault를 낼 수 있고, 이것은 source가 허용하지 않는 행동이므로 refinement가 아닙니다. fault를 미뤄 두었다가 check에서 처리하는 load(IA-64의 <code>ld.s</code>와 <code>chk.s</code> 같은)를 쓰거나, 그 주소가 fault를 낼 수 없음을 보일 수 있을 때 그 이동이 허용됩니다.</p>
+
+      <h2 id="practice">과제와 확인 문제</h2>
+      <div class="callout try"><span class="label">과제 · 값 수명 검사기 구현</span>
+        <p>toy 파일을 고치지 말고, 새 파일에 다음 함수를 작성하세요.</p>
+        <pre><code>from vliw_lab.accelerator import (Task, Timeline, tile_tasks, static_schedule,
+                                  token_schedule, jitter_durations)
+from vliw_lab.model import LabError
+
+def validate_value_lifetimes(tasks, timeline):
+    """live(w, b) 안에서 b에 쓰는 다른 작업이 있으면 LabError, 없으면 True."""</code></pre>
+        <p>요구 사항:</p>
+        <ul>
+          <li>입력은 <code>accelerator.py</code>의 <code>Task</code> 튜플과 <code>Timeline</code>입니다. 위 "고치는 방법"의 세 규칙을 그대로 구현합니다. 모든 구간은 반열린 구간입니다.</li>
+          <li>오류 메시지에는 덮어쓴 작업, 버퍼, 원래 값을 쓴 작업, live 구간을 넣습니다. 예: <code>L1 writes x0 inside live range of L0 [0,14)</code>.</li>
+          <li>reader의 생산자가 하나로 정해지지 않으면(0개 또는 2개 이상) 그것도 <code>LabError</code>로 보고합니다.</li>
+        </ul>
+        <p>통과해야 할 경우: 기본(<code>tile_tasks()</code>, <code>static_schedule</code>), <code>shared_dma=True</code>, <code>buffers=1</code>, <code>buffers=3</code>, 그리고 <code>token_schedule(tasks, jitter_durations(tasks, 7))</code>. 거부해야 할 경우: <code>tile_tasks(reuse_edges=False)</code>의 static 스케줄(L2가 x0의 [0,10) 안에 씀)과 이 장의 gap 타임라인(L1이 x0의 [0,14) 안에 씀).</p>
+        <p>추가로, 현재의 <code>validate_timeline</code>을 "구간 겹침만 보는 mutant"로 보고 gap 타임라인이 그 mutant와 여러분의 검사기를 구분하는지 확인하세요. 마지막으로 여러분의 검사기에 일부러 버그를 넣어(예: live 구간의 끝을 reader의 <em>시작</em>으로 계산) 어느 테스트가 그 버그를 잡는지 보세요. 잡는 테스트가 없다면 그 버그를 잡는 타임라인을 직접 만들어야 합니다. toy 그래프에는 reader가 둘인 값이 없으므로, 제자리 갱신 예외를 시험하려면 V와 나란히 y를 읽기만 하는 작업 하나를 더한 작은 그래프를 직접 만들어 보세요.</p>
+      </div>
+      <details class="predict">
+        <summary>1. 위 과제에서 live 구간의 끝을 reader의 시작으로 잘못 계산하면, gap 타임라인은 여전히 거부되는가? 거부되지 않는 반례를 만들 수 있는가?</summary>
+        <p>gap에서는 live(L0, x0)가 [0, 8)이 되고 L1 [4, 8)이 그 안에 있으므로 여전히 거부됩니다. 이 버그를 드러내려면 덮어쓰기가 reader <em>실행 중</em>에 일어나야 합니다. 예를 들어 T0 [4,10)이 x0를 읽는 동안 L1이 [6,10)에 x0에 쓰는 타임라인은, 잘못된 검사기에서는 live가 [0,4)라 통과합니다. 다만 이 경우는 구간 겹침 검사가 따로 잡습니다. 검사 하나에만 기대지 않는 이유입니다.</p>
+      </details>
+      <details class="predict">
+        <summary>2. 기본 그래프(재사용 edge 포함)에서는 값 수명 위반이 일어날 수 없다는 주장을 token 검사만으로 증명해 보라. 어느 edge가 무엇을 막는가?</summary>
+        <p>값 L(k)의 reader는 T(k)뿐이고 live = [start L(k), end T(k))입니다. x(k mod B)에 쓰는 다른 작업은 L(k ± B), L(k ± 2B), …입니다. token 사슬 L(k) → T(k) → L(k+B) → T(k+B) → …을 따라가면, 작업 시간이 모두 1 이상이므로(<code>validate_timeline</code>이 확인합니다) 각 작업은 앞 작업이 끝난 뒤에 시작합니다. 따라서 L(k+B), L(k+2B), …는 모두 end T(k) 이후에 시작합니다. 거꾸로 L(k−B)는 T(k−B)보다 먼저 끝나고 T(k−B)는 L(k)가 시작하기 전에 끝나므로, L(k−B), L(k−2B), …는 모두 start L(k) 이전에 끝납니다. 어느 쪽도 live와 겹치지 않습니다.</p>
+        <p>y 쪽은 타일마다 버전이 둘이라 논증이 조금 다릅니다. T(k)가 쓴 값의 live는 [start T(k), end V(k))이고, 그 안에서 y에 쓰는 다른 작업은 V(k)뿐인데 V(k)는 그 값의 유일한 reader라 제자리 갱신 예외에 해당합니다. V(k)가 쓴 값의 live는 [start V(k), end S(k))이고, T(k)는 데이터 edge T(k) → V(k) 때문에 그 전에 끝납니다. 다른 타일의 writer는 S(k) → T(k+B) → V(k+B) 사슬로 live 뒤에, S(k−B) → T(k) 사슬로 live 앞에 놓입니다.</p>
+      </details>
+      <details class="predict">
+        <summary>3. interlocked VLIW용 translation validator가 노출 파이프라인 기계에서 그대로 쓰이면 무엇을 놓칠 수 있는가?</summary>
+        <p>의미 동치 검사는 bundle의 순서와 병렬 의미만 보고, 결과가 몇 cycle 뒤에 기록되는지는 보지 않습니다. 노출 파이프라인에서는 latency보다 일찍 소비자를 두거나, 결과가 기록되기 전의 이전 값을 읽도록 한 스케줄이 의미의 일부가 됩니다. 이 timing 조건을 검사하지 않으면 동치 검사를 통과하고도 하드웨어에서 틀린 값을 읽는 코드를 받아들일 수 있습니다.</p>
+      </details>
+      <details class="predict">
+        <summary>4. 다음 중 차분 실행만으로 잡을 수 없는 것은? (가) 같은 bank 충돌 (나) 상수 바꾸기(원본을 reference로 사용) (다) 모델과 실제 하드웨어의 latency 차이</summary>
+        <p>(가)는 값만 비교해서는 보이지 않습니다. toy의 실행기는 bank 충돌을 값에 반영하지 않으므로 결과가 맞을 수 있습니다. toy의 <code>execute()</code>는 실행 전에 <code>validate()</code>를 먼저 부르므로 toy에서는 거부되지만, 그것은 스케줄 검사가 잡은 것입니다. (나)는 원본 reference와 비교하면 x ≠ 0인 입력에서 잡힙니다. (다)는 차분 실행이 같은 모델 위에서 돌기 때문에 잡을 수 없습니다. 하드웨어 측정이 필요합니다.</p>
+      </details>
+
+      <div class="callout try"><span class="label">toy에서 해 보기</span>
+        <pre><code>cd vliw-lab
+python3 -m unittest discover -s tests -v                    # 손상 실험 포함 전체 테스트
+python3 -m vliw_lab accelerator --drop-reuse                # 손상 5
+python3 -m vliw_lab accelerator --mode static --jitter      # 손상 6
+python3 -c "
+from vliw_lab.accelerator import Timeline, tile_tasks, validate_timeline, check_tiles
+ts = tile_tasks(tiles=2, buffers=1, reuse_edges=False)
+st = {'L0':0,'L1':4,'T0':8,'V0':14,'S0':16,'T1':19,'V1':25,'S1':27}
+tl = Timeline(st, {t.id: t.duration for t in ts})
+print('validate_timeline:', validate_timeline(ts, tl))
+check_tiles(ts, tl)"                                          # gap: 통과 후 stale tile로 거부</code></pre>
+      </div>
+
+      <h2 id="refs">참고 자료</h2>
+      <ol class="refs">
+        <li>toy 소스: <a href="../vliw_lab/schedule.py"><code>schedule.py</code></a>, <a href="../vliw_lab/modulo.py"><code>modulo.py</code></a>, <a href="../vliw_lab/simulate.py"><code>simulate.py</code></a>, <a href="../vliw_lab/registers.py"><code>registers.py</code></a>, <a href="../vliw_lab/accelerator.py"><code>accelerator.py</code></a>, 테스트 <a href="../tests/test_core.py"><code>tests/test_core.py</code></a>, <a href="../tests/test_accelerator.py"><code>tests/test_accelerator.py</code></a>, 압축본 <a href="../docs/chapters/09-validation.md"><code>docs/chapters/09-validation.md</code></a></li>
+        <li>C. Six, S. Boulmé, D. Monniaux, "Certified and Efficient Instruction Scheduling: Application to Interlocked VLIW Processors," OOPSLA 2020 (PACMPL 4). <a href="https://doi.org/10.1145/3428197">doi:10.1145/3428197</a>, <a href="https://2020.splashcon.org/details/splash-2020-oopsla/5/Certified-and-efficient-instruction-scheduling">발표 페이지</a></li>
+        <li>C. Six, L. Gourdin, S. Boulmé, D. Monniaux, J. Fasse, N. Nardino, "Formally Verified Superblock Scheduling," CPP 2022. <a href="https://popl22.sigplan.org/details/CPP-2022-papers/13/Formally-Verified-Superblock-Scheduling">발표 페이지</a></li>
+        <li>Chamois CompCert(KVX CompCert) 프로젝트 페이지. <a href="https://verimag.univ-grenoble-alpes.fr/the-KVX-CompCert-Compiler.html">verimag.univ-grenoble-alpes.fr</a></li>
+      </ol>
+    </article>
+  </main>
+</div>
+<script src="assets/refs.js"></script>
+<script src="assets/cite-index.js"></script>
+<script src="assets/course.js"></script>
+<script src="assets/engine-core.js"></script>
+<script src="assets/engine-accel.js"></script>
+<script src="assets/w-core.js"></script>
+<script src="assets/w-accel.js"></script>
+</body>
+</html>

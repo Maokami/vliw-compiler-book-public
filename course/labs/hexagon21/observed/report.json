@@ -1,0 +1,39 @@
+{
+  "llvm_version": "21.1.8",
+  "target": "hexagonv60",
+  "evidence": "compiler output and successful assembly; no target execution",
+  "variants": {
+    "normal": {
+      "pipeliner_ii": 2,
+      "max_stage_index": 1,
+      "final_kernel_packets": 2,
+      "stack_frame_bytes": 0,
+      "preparation_packets_n_ge_1": 3,
+      "final_packets_n_ge_1": 1,
+      "issued_packets_n1": 4,
+      "issued_packets_n8": 18
+    },
+    "stress": {
+      "pipeliner_ii": 2,
+      "max_stage_index": 1,
+      "final_kernel_packets": 4,
+      "stack_frame_bytes": 16,
+      "preparation_packets_n_ge_1": 4,
+      "final_packets_n_ge_1": 3,
+      "issued_packets_n1": 7,
+      "issued_packets_n8": 35
+    }
+  },
+  "sha256": {
+    "allocated.mir": "89528929a4ef87eec2cdfc2ca7321fd75693426c2138d199f297bf54c7c63071",
+    "axpy.c": "ba6f3e97c964515f6817f9e9236940a8219d377c01db55336119f9ce1c080b29",
+    "axpy.ll": "01ecdfd84902a07d8c78c1f535c83c60f4c9408eab39ad2b5753746b76a40364",
+    "isel.mir": "15ef0987130ee6265bbde35ae0770610955ddc78f099d26f584d5adbcc60aa4d",
+    "normal.s": "69ce31b060c47229af20776522f632f97d02024515ab9cd0da7214b26a090df7",
+    "normal.yaml": "2250d5fb9403fe862d7ac5bacc8682e509f344bbbf56b0f355191a814f2d6f54",
+    "scheduled.mir": "3999b97ee078d65bf7fa8eb11a3a5bcdb8c6ba34328ca75528200aa905098305",
+    "stress-allocated.mir": "c78b43c94afbe2d38ea7ecf87e01f4341bafdc192d4c81caccdec8441145c44b",
+    "stress.s": "87e6662cc859b4c280da3c3df7f8b3c0588be8bf64e924fc8e51459a3862b22d",
+    "stress.yaml": "e7aa8e50ecb3f075da3e44f8bedf2ecadd655d04c546d45ea52b26c231085b8a"
+  }
+}

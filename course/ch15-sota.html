@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>15장. 공개 구현과 연구 지도 · VLIW 컴파일러</title>
+<link rel="stylesheet" href="assets/course.css">
+<link rel="stylesheet" href="assets/w-core.css">
+<link rel="stylesheet" href="assets/w-accel.css">
+<meta name="book-source-commit" content="76933671f1b8ea76f4538c73a38dd5d4045189b3"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
+<body>
+<div class="layout">
+  <aside class="sidebar" aria-label="목차"></aside>
+  <button class="menu-btn" type="button" aria-label="목차 열기">☰ 목차</button>
+  <main>
+    <article class="content book">
+      <div class="chapter-no">제5부 · 신뢰와 현재</div>
+      <h1 data-passage="chapter-start" id="chapter-start">15장. 공개 구현과 연구 지도</h1>
+
+      <p id="passage-chapter-start--e50952584a738324" data-passage="chapter-start">Hexagon에서 두 연산을 한 packet으로 발행할 수 있는지 알려면 두 연산이 쓸 slot, 같은 packet 안에서 값을 넘길 수 있는지, 마지막에 어떤 packet이 생성됐는지를 차례로 확인한다. 각 답을 얻는 소스 위치가 이 장의 출발점이다.</p>
+      <p id="passage-chapter-start--d7b4ff32ab3391f4" data-passage="chapter-start">논문을 읽을 때도 먼저 무엇을 결정했는지 확인한다. 루프 변환, 버퍼 배치, 발행 cycle, 회로의 제어 시각은 서로 다른 결정이며 같은 ‘스케줄’이라는 이름을 쓴다. 어떤 결정과 실행 계약에 근거해 결과를 얻었는지 읽으면 성능과 정확성 주장의 범위를 판단할 수 있다.</p>
+      <p id="passage-chapter-start--ce6426278ea22859" data-passage="chapter-start">앞 장들의 ‘실제 구현’ 절은 공개 구현을 장마다 그 장의 개념에 대응시켰다. 이 장은 그 구현들과 최근 연구를 한 지도에 놓는다.</p>
+
+      <div class="crux"><span class="label">핵심 질문</span>
+        <p id="passage-chapter-start--45094b120ca675ee" data-passage="chapter-start">공개 컴파일러 코드와 논문을 읽을 때, 무엇이 이 책의 어느 개념에 해당하고 그 자료로 어디까지 주장할 수 있는가?</p>
+      </div>
+
+
+      <h2 data-passage="reading" id="reading"><span class="sec">15.1</span>스케줄러 코드베이스를 읽는 법</h2>
+      <p id="passage-reading--1d7a98296d41ba4b" data-passage="reading">대표적인 백엔드는 명령어 선택에서 시작해 의존 그래프를 만들고 순서를 정한다. 레지스터 할당을 마치면 실제 명령으로 packet을 만들고 인코딩한다. 루프 파이프라이닝과 할당 후 스케줄링의 위치는 타깃별로 확인한다. <a href="#pass-boundaries">표 15.2</a>는 각 단계에서 바뀌는 정보를 보여 준다.</p>
+      <h3 data-passage="roles" id="roles"><span class="sec">15.1.1</span>한 packet을 만드는 소스 따라가기</h3>
+      <p id="passage-roles--eba29a0831268f23" data-passage="roles">두 연산이 서로 다른 slot에 들어가도, 하나가 쓰는 레지스터를 다른 연산이 읽는다면 값 전달 규칙까지 확인해야 한다. 예제 15.1은 이 두 검사가 Hexagon의 어느 코드에서 일어나는지 보인다.</p>
+      <div id="passage-roles--354adef0d98eb6f8" data-passage="roles" class="example"><span class="head">예제 15.1 (packet 판정은 네 곳에 있고, 그중 하나는 저장소에 없다)</span>
+        <p id="passage-roles--cf6d66a33eba3cf1" data-passage="roles"><code>VLIWMachineScheduler.cpp</code>는 packet을 추정하며 순서를 고른다<cite data-ref="llvm-snapshot" data-loc="lib/CodeGen/VLIWMachineScheduler.cpp"></cite>. <code>HexagonVLIWPacketizer.cpp</code>의 <code>isLegalToPacketizeTogether</code>는 packet에 넣으려는 두 연산의 의존과 같은 packet 안의 새 값 전달 규칙을 검사한다<cite data-ref="llvm-snapshot" data-loc="HexagonVLIWPacketizer.cpp L1314"></cite>.</p>
+        <p id="passage-roles--d7acfbe475e05fc7" data-passage="roles">slot의 출발점은 <code>HexagonSchedule.td</code>의 SLOT0–SLOT3과 <code>HexagonDepIICScalar.td</code> 등의 itinerary다. 빌드 때 <code>DFAPacketizerEmitter</code>가 이 선언을 검사 표로 만들고<cite data-ref="llvm-snapshot" data-loc="utils/TableGen/DFAPacketizerEmitter.cpp"></cite>, <code>DFAPacketizer::canReserveResources</code>가 그 표로 현재 packet에 연산을 더할 수 있는지 판정한다<cite data-ref="llvm-snapshot" data-loc="DFAPacketizer.h"></cite>. 표 자체를 찾으려면 빌드 출력을 확인한다.</p>
+      </div>
+      <p id="passage-roles--14b543f5a86c7da4" data-passage="roles">선언에서 찾을 사실과 실행 코드에 물어볼 판정을 구분하면 다른 타깃에서도 같은 방법으로 읽을 수 있다.</p>
+      <div id="passage-roles--5dedaa09c1df1023" data-passage="roles" class="def"><span class="head">정의 15.1 (스케줄러의 일곱 역할)</span>
+        <p id="passage-roles--dc72073e723c5e9d" data-passage="roles">코드 한 곳이 다음 역할 가운데 여럿을 맡을 수 있다.</p>
+        <ol>
+          <li id="passage-roles--6648389dedfad5e0" data-passage="roles"><strong>기계 모델</strong>은 연산의 지연, 예약표, 자원 용량과 인코딩 형식을 기술한다.</li>
+          <li id="passage-roles--55e936e32f7cd808" data-passage="roles"><strong>DAG 생성</strong>은 영역 안의 연산을 의존 간선으로 잇고 지연과 반복 거리를 계산한다.</li>
+          <li id="passage-roles--c28ce62c08a220bd" data-passage="roles"><strong>Hazard 검사</strong>는 부분 시간표를 바탕으로 후보 연산의 발행 가능 여부를 확인한다.</li>
+          <li id="passage-roles--3d553d893ae283f9" data-passage="roles"><strong>우선순위·전략</strong>은 가능한 후보 가운데 다음 연산을 고르고, 실패하면 무엇을 바꿀지 정한다.</li>
+          <li id="passage-roles--45bcebbff3041f2f" data-passage="roles"><strong>영역</strong>은 한 번에 배치할 연산 집합을 정한다. 기본 블록, superblock, 단일 블록 루프나 타일 작업 그래프 등이 대상이다.</li>
+          <li id="passage-roles--7cf9181a423780bf" data-passage="roles"><strong>후처리</strong>에서는 packet과 인코딩을 확정하거나, 루프의 시작·정상 상태·마무리 코드를 생성한다.</li>
+          <li id="passage-roles--96879079cde489ec" data-passage="roles"><strong>진단</strong>은 시간표와 실패 이유를 보고하거나, 생성한 결과를 별도로 검사한다.</li>
+        </ol>
+      </div>
+      <p id="passage-roles--5e1a2404b956f150" data-passage="roles">예제 15.1에서 <code>VLIWMachineScheduler.cpp</code>가 packet을 추정하며 다음 연산을 고르는 일은 ④ 우선순위·전략이다. SLOT 선언은 ① 기계 모델이다. 생성된 표에 새 연산을 넣어 보는 질의는 ③ 검사다. <code>isLegalToPacketizeTogether</code>도 검사에 해당하며, 이 함수는 ⑥ packet 구성 중에 호출된다. 그림 15.1에서 이들이 스케줄링의 다른 역할과 어떻게 연결되는지 확인한다.</p>
+      <figure class="diagram">
+        <svg viewBox="0 0 640 300" role="img" aria-label="일곱 역할의 관계: 기계 모델이 DAG 생성과 hazard 검사에 사실을 주고, 영역 안에서 hazard 검사와 우선순위가 번갈아 호출되며, 결과가 후처리를 거치고, 진단이 전체를 관찰한다">
+          <defs><marker id="ah11a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--ink-2)"/></marker></defs>
+          <rect class="box" x="16" y="34" width="160" height="60" rx="6"/>
+          <text x="96" y="58" text-anchor="middle" font-size="14" font-weight="700">① 기계 모델</text>
+          <text x="96" y="80" text-anchor="middle" font-size="12" class="muted">ℓ, ρ, c(r), slot·형식</text>
+          <rect x="206" y="14" width="270" height="196" rx="8" fill="none" stroke="var(--line-2)" stroke-dasharray="5 4"/>
+          <text x="216" y="32" font-size="12" class="muted">⑤ 영역: 한 번에 스케줄하는 연산 집합</text>
+          <rect class="box" x="222" y="44" width="238" height="40" rx="6"/>
+          <text x="341" y="69" text-anchor="middle" font-size="13" font-weight="700">② DAG 생성: ℓ(u, v), d(u, v)</text>
+          <rect class="box" x="222" y="122" width="106" height="64" rx="6"/>
+          <text x="275" y="148" text-anchor="middle" font-size="13" font-weight="700">③ hazard 검사</text>
+          <text x="275" y="170" text-anchor="middle" font-size="12" class="muted">(D)·(R)을 지키는가</text>
+          <rect class="box" x="354" y="122" width="106" height="64" rx="6"/>
+          <text x="407" y="148" text-anchor="middle" font-size="13" font-weight="700">④ 우선순위</text>
+          <text x="407" y="170" text-anchor="middle" font-size="12" class="muted">무엇을 먼저</text>
+          <line class="arrow" x1="352" y1="140" x2="331" y2="140" marker-end="url(#ah11a)"/>
+          <line class="arrow" x1="331" y1="168" x2="352" y2="168" marker-end="url(#ah11a)"/>
+          <text x="341" y="116" text-anchor="middle" font-size="12" class="muted">v를 t에?</text>
+          <line class="arrow" x1="176" y1="58" x2="220" y2="62" marker-end="url(#ah11a)"/>
+          <line class="arrow" x1="176" y1="82" x2="220" y2="140" marker-end="url(#ah11a)"/>
+          <line class="arrow" x1="407" y1="84" x2="407" y2="120" marker-end="url(#ah11a)"/>
+          <rect class="box" x="504" y="94" width="122" height="64" rx="6"/>
+          <text x="565" y="120" text-anchor="middle" font-size="13" font-weight="700">⑥ 후처리</text>
+          <text x="565" y="142" text-anchor="middle" font-size="12" class="muted">bundle·nop·확장</text>
+          <line class="arrow" x1="476" y1="126" x2="502" y2="126" marker-end="url(#ah11a)"/>
+          <rect class="box" x="206" y="234" width="420" height="50" rx="6"/>
+          <text x="416" y="256" text-anchor="middle" font-size="13" font-weight="700">⑦ 진단</text>
+          <text x="416" y="276" text-anchor="middle" font-size="12" class="muted">보고(remark·보고서)와 독립 재검사</text>
+          <line class="arrow" x1="341" y1="210" x2="341" y2="232" stroke-dasharray="4 3" marker-end="url(#ah11a)"/>
+          <line class="arrow" x1="565" y1="158" x2="565" y2="232" stroke-dasharray="4 3" marker-end="url(#ah11a)"/>
+        </svg>
+        <figcaption id="passage-roles--ea4c3fd4afeb1387" data-passage="roles">그림 15.1 일곱 역할의 관계. 실선은 정보가 흐르는 방향이고 점선은 진단이 결과를 관찰하는 방향이다. ③과 ④는 영역 안에서 번갈아 호출된다. 실제 코드베이스에서는 한 파일이 여러 상자를 맡거나 한 상자가 여러 파일에 흩어진다.</figcaption>
+      </figure>
+      <p id="passage-roles--2f854699c524ab08" data-passage="roles">표 15.1은 같은 역할이 세 코드베이스의 어디에 있는지를 정리한 것이고, 표의 이름은 모두 다음 정의의 고정 snapshot 기준이다.</p>
+      <div id="passage-roles--de96a9fe65f17987" data-passage="roles" class="def"><span class="head">정의 15.2 (고정 snapshot, pinned revision)</span>
+        <p id="passage-roles--fe620f67c86e981f" data-passage="roles">저장소의 한 commit을 hash로 지정한 것을 고정 snapshot이라 한다. 코드에 관한 주장은 snapshot, 파일 경로, 기호 이름의 세 항목과 함께 적어야 다른 사람이 확인할 수 있다.</p>
+      </div>
+      <details class="aside">
+        <summary>고정 revision과 LLVM·GCC·Peano의 소스 위치</summary>
+      <p id="passage-roles--eba1221dc62a79d6" data-passage="roles">이 장의 snapshot은 llvm-project <code>2d75ce3c</code>(2026-11-10)<cite data-ref="llvm-snapshot"></cite>, Xilinx/llvm-aie <code>152bedac</code>(2026-11-09)<cite data-ref="llvm-aie-snapshot"></cite>, gcc-mirror/gcc <code>a2a11abf</code>(2026-11-11)<cite data-ref="gcc-snapshot"></cite>, Xilinx/mlir-air <code>756e80f4</code>(2026-11-09)<cite data-ref="mlir-air-snapshot"></cite>, Xilinx/mlir-aie <code>bb5bda7a</code>(2026-11-11)<cite data-ref="mlir-aie-snapshot"></cite>, HabanaAI/tpc_llvm <code>7f67b4e2</code>(2022-06-06)<cite data-ref="tpc-llvm-snapshot"></cite>이다. 최신 branch에서는 파일이 옮겨지거나 나뉘었을 수 있다. 이 snapshot의 LLVM에서도 VLIW용 machine scheduler는 Hexagon 디렉터리가 아니라 범용 <code>lib/CodeGen/VLIWMachineScheduler.cpp</code>에 있다.</p>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 15.1 일곱 역할의 위치. 한 역할이 실제 코드에서는 몇 곳에 흩어지는지, ⑦에 보고만 있는지 재검사도 있는지를 보라<cite data-ref="llvm-snapshot gcc-snapshot llvm-aie-snapshot"></cite></caption>
+        <thead><tr><th>역할</th><th>이 책</th><th>LLVM</th><th>GCC</th><th>AMD Peano (llvm-aie)</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-roles--56ebb07519fc8140" data-passage="roles">① 기계 모델</td><td id="passage-roles--941a59891ea9a540" data-passage="roles">2장</td><td id="passage-roles--765a856bedc860b3" data-passage="roles"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/Target/TargetSchedule.td"><code>TargetSchedule.td</code></a>(SchedMachineModel, ProcResource, WriteRes), <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/Target/TargetItinerary.td#L56"><code>TargetItinerary.td</code></a></td><td id="passage-roles--bf48f67765c2b197" data-passage="roles">기계 설명 파일의 <code>define_cpu_unit</code>, <code>define_insn_reservation</code></td><td id="passage-roles--bb7fa39b9c0f4ae8" data-passage="roles"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/aie2/AIE2Schedule.td"><code>aie2/AIE2Schedule.td</code></a>(itinerary), <code>aie2/AIE2Slots.td</code>, <a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEBaseSchedule.td"><code>AIEBaseSchedule.td</code></a></td></tr>
+          <tr><td id="passage-roles--bcc139e3eeb2bf05" data-passage="roles">② DAG 생성</td><td id="passage-roles--0a24bc0017e279f8" data-passage="roles">4장</td><td id="passage-roles--8fa912faf4581d70" data-passage="roles"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/ScheduleDAGInstrs.cpp#L1180"><code>ScheduleDAGInstrs::buildSchedGraph</code></a>, <code>ScheduleDAGMutation</code></td><td id="passage-roles--667f19ea70a1c30f" data-passage="roles"><a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/sched-deps.cc"><code>sched-deps.cc</code></a>(<code>sched_analyze</code>)</td><td id="passage-roles--9c190babb20d162a" data-passage="roles"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEBaseSubtarget.cpp#L958"><code>AIEBaseSubtarget::getPostRAMutationsImpl</code></a>(LockDelays, MemoryEdges, WAW edge 등)</td></tr>
+          <tr><td id="passage-roles--6503ac5db6a0fe8d" data-passage="roles">③ hazard 검사</td><td id="passage-roles--2bc0edf1dbf85a36" data-passage="roles">2.3절, 5장</td><td id="passage-roles--125fbf83abfbf7b9" data-passage="roles"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/CodeGen/ScheduleHazardRecognizer.h#L39"><code>ScheduleHazardRecognizer</code></a>, <code>ScoreboardHazardRecognizer</code>, <code>DFAPacketizer</code>, pipeliner의 <code>SMSchedule::isValidSchedule</code></td><td id="passage-roles--1c2d20b38ebda505" data-passage="roles"><code>genautomata.cc</code>가 생성한 자동기계와 <code>state_transition</code></td><td id="passage-roles--a1508f25e675e1c0" data-passage="roles"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEHazardRecognizer.h#L164"><code>AIEHazardRecognizer</code></a>(<code>ResourceScoreboard</code>, bank 검사)</td></tr>
+          <tr><td id="passage-roles--48c798ce591fbe1d" data-passage="roles">④ 우선순위·전략</td><td id="passage-roles--e0f30b515a124bd5" data-passage="roles">5장</td><td id="passage-roles--fe54672203843f78" data-passage="roles"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachineScheduler.cpp#L4258"><code>GenericScheduler::tryCandidate</code></a>, <code>ConvergingVLIWScheduler::SchedulingCost</code></td><td id="passage-roles--2d4612a8802e189f" data-passage="roles"><a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/haifa-sched.cc#L2624"><code>rank_for_schedule</code></a>, <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/haifa-sched.cc#L5942"><code>max_issue</code></a></td><td id="passage-roles--bcacfc256ecdfec1" data-passage="roles"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEMachineScheduler.h#L37"><code>AIEPostRASchedStrategy</code></a>, <code>AIEPreRASchedStrategy</code></td></tr>
+          <tr><td id="passage-roles--42dc5eeb809e02f4" data-passage="roles">⑤ 영역</td><td id="passage-roles--4256874d5c2d1f67" data-passage="roles">6장, 8장, 12장</td><td id="passage-roles--1b55e4202dfa07f3" data-passage="roles">MachineScheduler의 scheduling region, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachinePipeliner.cpp"><code>MachinePipeliner</code></a>(단일 블록 루프)</td><td id="passage-roles--7b633922da5053f6" data-passage="roles"><code>sched-rgn.cc</code>, <code>sched-ebb.cc</code>, <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/modulo-sched.cc"><code>modulo-sched.cc</code></a></td><td id="passage-roles--02ad40ac48bc2dec" data-passage="roles"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEInterBlockScheduling.cpp#L297"><code>InterBlockScheduling</code></a>, <a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEPostPipeliner.cpp#L1942"><code>AIEPostPipeliner</code></a></td></tr>
+          <tr><td id="passage-roles--4567c0aa9627ad66" data-passage="roles">⑥ 후처리</td><td id="passage-roles--10c9d39811019457" data-passage="roles">3장, 6장</td><td id="passage-roles--eeb241e566796292" data-passage="roles"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/CodeGen/DFAPacketizer.h#L136"><code>VLIWPacketizerList</code></a>, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/CodeGen/ModuloSchedule.h"><code>ModuloScheduleExpander</code></a></td><td id="passage-roles--31f13782a035271f" data-passage="roles">target의 bundling(<a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/config/c6x/c6x.cc#L4622"><code>c6x_gen_bundles</code></a>, IA-64 bundling)</td><td id="passage-roles--ddc70d72d76ef553" data-passage="roles"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEBundle.h"><code>AIEBundle.h</code></a>(<code>MachineBundle</code>, 형식 검사), <a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEFinalizeBundle.cpp"><code>AIEFinalizeBundle.cpp</code></a></td></tr>
+          <tr><td id="passage-roles--90b5ddd79da61e77" data-passage="roles">⑦ 진단</td><td id="passage-roles--5d1e6fd849edc8b0" data-passage="roles">14장</td><td id="passage-roles--a1386a2d9ba53421" data-passage="roles">보고: pipeliner의 optimization remark, <code>-misched-print-dags</code></td><td id="passage-roles--8466e558991bd85a" data-passage="roles">보고: dump(<code>-fdump-rtl-sms</code>, <code>-fsched-verbose</code>)<cite data-ref="gcc-devopts"></cite></td><td id="passage-roles--1403b79b56dd7f71" data-passage="roles">보고: <a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEInterBlockScheduling.cpp#L416"><code>emitPipelinerRemark</code></a>. 재검사: solver 해를 scoreboard로 다시 확인하는 <code>CheckFixedSchedule</code></td></tr>
+        </tbody>
+      </table></div>
+      </details>
+
+      <p id="passage-roles--ff19ffb7f4ee78c2" data-passage="roles">표 15.1의 ⑦ 행이 따로 적는 재검사는 ③의 증분 검사와 잡는 오류가 다르다. 스케줄러 안의 증분 검사는 지금까지의 예약을 바탕으로 다음 발행을 판정한다. 독립 검사기는 완성된 시간표와 예약표로 점유를 처음부터 계산한다(<a href="ch14-trust.html#separate">14.1절</a>). 예약을 빠뜨려 충돌을 허용했다면 독립 검사가 잡을 수 있다. 예약을 과하게 세어 시간이 늘었다면 최적성이나 성능 실험으로 확인한다.</p>
+      <h3 data-passage="contracts" id="contracts"><span class="sec">15.1.2</span>계약을 먼저 적는다</h3>
+      <p id="passage-contracts--d301386ca47a9eb8" data-passage="contracts">기계 기술에 지연 3이 보이면 먼저 무엇을 재는지 확인한다. 발행 뒤 3 cycle에 값이 보이더라도, 같은 유닛에 새 연산을 언제 발행할 수 있는지는 지연과 별개로 자원의 점유와 용량을 보고 판단한다(정의 2.4). 같은 cycle에 기록이 읽기보다 먼저인지, 같은 packet에서 새 값을 받는 예외가 있는지, 대기 중 어느 실행 영역이 멈추는지도 따로 적는다(<a href="ch03-contract.html#what-contract">정의 3.1</a>).</p>
+      <p id="passage-contracts--84b0aa117ea248c3" data-passage="contracts">같은 형식으로 적힌 ①이라도 오류의 결과는 계약에 따라 다르다. LLVM의 <code>ScheduleHazardRecognizer</code>는 발행하면 기계가 멈추는 <code>Hazard</code>와 발행하면 프로그램이 깨지는 <code>NoopHazard</code>를 구분한다<cite data-ref="llvm-snapshot" data-loc="ScheduleHazardRecognizer.h L39–64"></cite>. Peano의 <code>AIE2Schedule.td</code> 머리 주석은 AI Engine이 노출 파이프라인 구조이므로 이 파일이 올바른 코드를 만들려면 프로세서 파이프라인을 충분히 정밀하게 모델해야 한다고 적는다<cite data-ref="llvm-aie-snapshot" data-loc="aie2/AIE2Schedule.td 머리 주석"></cite>. 성질 3.1의 조건을 갖춘 인터록 기계에서 순차 의미로 작성한 코드라면 ①의 지연 오차는 시간만 바꾸지만, 노출 파이프라인에서는 값을 바꿀 수 있다.</p>
+      <details class="impl">
+        <summary>TableGen 예약 시작점을 읽는 두 경로</summary>
+      <p id="passage-contracts--61864d7189eec843" data-passage="contracts">같은 TableGen 레코드를 두 소비자가 다르게 읽기도 한다. <code>AcquireAtCycles</code>(C++에서는 <code>MCWriteProcResEntry::AcquireAtCycle</code>)는 자원을 발행 몇 cycle 뒤부터 쓰는지 적는 값으로, 정의 2.5의 offset에 해당한다. 이 snapshot에서 <code>MachineScheduler.cpp</code>는 <code>AcquireAtCycle</code>을 읽지만, pipeliner의 MRT 예약은 <code>for (C = Cycle; C &lt; Cycle + ReleaseAtCycle; ++C)</code>로 늘 발행 cycle부터 센다<cite data-ref="llvm-snapshot" data-loc="MachinePipeliner.cpp L4139"></cite>. 예를 들어 <code>AcquireAtCycle</code> = 2, <code>ReleaseAtCycle</code> = 3인 자원은 발행 뒤 offset 2의 한 cycle에만 쓰이는데, pipeliner의 MRT는 offset 0–2의 세 cycle을 예약한다. 이 과대 예약은 값을 바꾸지 않지만 II를 키울 수 있다. pipeliner의 이 예약 코드는 DFA를 쓰지 않는 target에서만 쓰이고, <code>useDFAforSMS()</code>가 참인 target은 itinerary에서 만든 DFA로 자원을 센다(<a href="ch02-machine.html#implementations">2.6절</a>, <a href="ch06-modulo.html#implementations">6.8절</a>).</p>
+      </details>
+
+      <p id="passage-contracts--72ffe0727b3b3a4f" data-passage="contracts">옵션 하나를 옮길 때도 같은 주의가 필요하다. 두 구현이 같은 이름의 양을 다르게 셀 수 있기 때문이다.</p>
+      <div id="passage-contracts--2f15dcb60cfcfc63" data-passage="contracts" class="example"><span class="head">예제 15.2 (stage 상한을 옮길 때의 한 칸 차이)</span>
+        <p id="passage-contracts--8c907ad34db207ce" data-passage="contracts">LLVM의 <code>-pipeliner-max-stages</code>는 기본값이 3이고, 비교 대상은 <code>getMaxStageCount() = (LastCycle − FirstCycle) / II</code>, 즉 0부터 센 마지막 stage 번호다<cite data-ref="llvm-snapshot" data-loc="MachinePipeliner.h · getMaxStageCount; MachinePipeliner.cpp · SwpMaxStages"></cite>. 예제 상수 곱-덧셈 루프에서 S는 의존 때문에 L보다 적어도 2 + 3 + 1 = 6 cycle 뒤에 발행된다. II = 1이면 마지막 stage 번호가 6 이상이라 실패하고, II = 2에서 간격을 6으로 두면 ⌊6 / 2⌋ = 3이라 통과한다.</p>
+        <p id="passage-contracts--3de9a33ef1cedb50" data-passage="contracts">6장의 탐색 창은 stage의 개수 K로 [0, K · II − 1]을 정한다. 첫 연산 L을 cycle 0에 두므로 창의 조건이 곧 간격의 조건이다. 마지막 stage 번호가 3 이하라는 조건은 stage 4개와 같으므로 K = 4가 같은 조건이다. 이때 6 ≤ 4 · 2 − 1이므로 II = 2를 허용하지만 자원 하한 1에는 닿지 못한다. LLVM의 값 3을 개수로 그대로 옮겨 K = 3으로 두면 6 ≤ 3 · II − 1에서 II = 3이 나온다. 책의 모델에서 두 창이 허용하는 가장 작은 II는 각각 2와 3이다. 실제 LLVM이 어떤 배치를 찾는지는 별도로 확인한다.</p>
+      </div>
+      <div id="passage-contracts--b69a40a5d88d144e" data-passage="contracts" class="practice"><span class="head">연습 문제 15.1</span>
+        <p id="passage-contracts--0362f097ae5a00ec" data-passage="contracts">탐색 창의 stage 개수를 2로 제한하면 최소 II는 얼마인가? 같은 조건을 LLVM 옵션으로 적으면 <code>-pipeliner-max-stages</code>는 얼마이고, 그 조건에서 상수 곱-덧셈의 II는 얼마인가?</p>
+      </div>
+
+      <h3 data-passage="diagnostics" id="diagnostics"><span class="sec">15.1.3</span>진단을 읽는다</h3>
+      <p id="passage-diagnostics--c19005ff78480ebb" data-passage="diagnostics">TI 보고서에서 II 하한이 10이고 실제로 찾은 II가 13이라면, 10은 제약에서 계산한 하한이고 13은 컴파일러가 실제로 만든 시간표의 II다. 성공 remark를 읽을 때도 무엇을 찾았는지, 그 결과가 최종 코드에 들어갔는지 차례로 확인한다.</p>
+      <p id="passage-diagnostics--5bd137604af97317" data-passage="diagnostics">TI C7000 컴파일러는 assembly에 "Software Pipeline Information" 주석 블록을 남긴다. 가이드는 <code>Loop Carried Dependency Bound</code>를 반복 사이 의존이 만드는 최소 ii(RecMII)로, <code>Unpartitioned Resource Bound</code>를 연산을 A·B 두 datapath 측에 나누기 전의 자원 하한(ResMII)으로, <code>Partitioned Resource Bound</code>를 측 배정을 고정한 뒤의 하한으로 정의한다. 보고서는 <code>Partitioned Resource Bound</code>를 스케줄링 전(pre-sched)과 후(post-sched)의 두 값으로 적는다. 측 배정이라는 배치 결정이 자원 하한을 얼마나 올렸는지는 <code>Unpartitioned Resource Bound</code>와 pre-sched 값을 비교하면 한 보고서 안에서 보인다.</p>
+      <p id="passage-diagnostics--50b53f5c731ebcd6" data-passage="diagnostics">시도한 ii마다 실패 이유(<code>Cannot allocate machine registers</code>, <code>Register is live too long</code>)가 찍히고, 성공하면 <code>ii = 13 Schedule found with 3 iterations in parallel</code>처럼 II와 그 보고서에서 <code>iterations in parallel</code>이라 부르는 겹침 정보를 적는다<cite data-ref="ti-c7000-swp" data-loc="5.1절"></cite>.</p>
+      <p id="passage-diagnostics--c63574e2e834101a" data-passage="diagnostics">고정 LLVM revision에서 <code>MachinePipeliner</code>의 <code>Schedule found</code> remark는 II와 <code>MaxStageCount</code>를 담는다. MII는 실패 remark나 debug 출력에서 확인한다<cite data-ref="llvm-snapshot" data-loc="MachinePipeliner.cpp L955–1041, L3019–3029"></cite>. Peano의 remark는 II, stage 수 NS, 시작·마무리 블록의 bundle 수를 담는다<cite data-ref="llvm-aie-snapshot" data-loc="AIEInterBlockScheduling.cpp · emitPipelinerRemark"></cite>. 세 보고 가운데 성공한 루프에서도 자원 하한과 반복 의존 하한을 함께 보여 주는 것은 TI 보고서뿐이다.</p>
+      <p id="passage-diagnostics--b3c78d460f3f58ee" data-passage="diagnostics">‘Schedule found’는 후보 시간표에 대한 기록이다. 이 LLVM revision의 SMS 경로는 마지막 stage 번호가 0, 곧 모든 연산이 한 stage에 들어간 시간표에도 이 remark를 만들 수 있지만, remark를 낸 스케줄 함수는 그 경우 변환할 스케줄을 찾았다고 반환하지 않는다. 루프가 실제로 바뀌었는지는 생성된 루프와 최종 packet에서 확인한다<cite data-ref="llvm-snapshot" data-loc="MachinePipeliner.cpp L3015–3029"></cite>.</p>
+      <details class="impl">
+        <summary>Peano 실패 remark의 문서와 소스 대조</summary>
+      <p id="passage-diagnostics--e9798e4cf2f343ec" data-passage="diagnostics">Peano의 remark는 문서와 소스가 어긋나는 예이기도 하다. 성능 가이드는 pipeline에 실패한 루프에는 remark가 나오지 않는다고 적는다<cite data-ref="llvm-aie-snapshot" data-loc="PERF_OPT_GUIDE.md §14"></cite>. 같은 snapshot의 소스는 추적하는 단일 블록 루프마다 remark를 하나씩 내고, <code>Pipeliner</code> 필드(<code>postpipeliner</code>, <code>prepipeliner</code>, <code>loop-aware</code>)로 구분한다. pipeline되지 않은 루프는 <code>loop-aware</code>, NS = 1이고, II 자리에는 본체 길이가 들어간다<cite data-ref="llvm-aie-snapshot" data-loc="AIEInterBlockScheduling.cpp · emitLoopRemarks"></cite>. 동작은 소스로 판단한다. 15.2절의 정의 15.4가 이 원칙을 정식으로 적는다.</p>
+      </details>
+
+      <div id="passage-diagnostics--865ff47659f971af" data-passage="diagnostics" class="example"><span class="head">예제 15.3 (remark에서 루프 시간을 어림하기)</span>
+        <p id="passage-diagnostics--21c20bf37695d550" data-passage="diagnostics">II = 18, stage 수 NS = 2, prologue 18 bundle, epilogue 9 bundle이라고 하자. 원래 루프가 N번 돌면 prologue가 앞부분을 이미 수행하므로 정상 상태 kernel은 N − 1번 돈다. 한 bundle을 1 cycle로 세면 18 + 18(N − 1) + 9 = 18N + 9다<cite data-ref="llvm-aie-snapshot" data-loc="PERF_OPT_GUIDE.md §14; AIEPostPipeliner.cpp · hasSufficientMinTripCount"></cite>.</p>
+        <p id="passage-diagnostics--62b69c30e03fee9f" data-passage="diagnostics">가이드의 식은 prologue + trip_count · II + epilogue다. 여기서 trip_count에 kernel 반복 수를 넣으면 위 계산과 같다. 원래 루프 횟수 N을 넣으면 18 cycle을 더 센다.</p>
+        <p id="passage-diagnostics--3f5a61278e3da7b1" data-passage="diagnostics">pipeline한 루프가 N · II에 더해 쓰는 시간은 9 cycle이므로, N = 16이면 297 cycle 가운데 9 / 297 ≈ 3.0%, N = 4이면 81 cycle 가운데 9 / 81 ≈ 11%다. 같은 II라도 루프가 짧을수록 이 비율이 커진다. remark의 bundle 수는 prologue·epilogue 블록 전체의 길이라서 pipeline과 무관한 코드가 섞일 수 있으므로, 이 계산은 어림이다.</p>
+        <p id="passage-diagnostics--5b8abd08803e6ffb" data-passage="diagnostics">가이드는 또 루프가 적어도 NS번 돌아야 스케줄이 유효하고, <code>AIE_LOOP_RANGE</code>로 알려 준 최소 trip count가 실제보다 크면 프로그램이 틀린다고 적는다<cite data-ref="llvm-aie-snapshot" data-loc="PERF_OPT_GUIDE.md §7"></cite>. N ≥ NS는 kernel이 적어도 한 번 돈다는 조건(N − (NS − 1) ≥ 1)이므로, 6.6절의 표준 형태가 두는 가정 N ≥ SC와 같다. 위의 18N + 9도 이 범위에서 쓴다.</p>
+      </div>
+      <div id="passage-diagnostics--3966a79aac0fb480" data-passage="diagnostics" class="practice"><span class="head">연습 문제 15.2</span>
+        <p id="passage-diagnostics--6c34089582d33bfc" data-passage="diagnostics">예제 15.3의 루프에서 pipeline한 루프가 N · II에 더해 쓰는 시간의 비율이 5% 아래로 내려가는 가장 작은 trip count N은 얼마인가? 가이드의 식을 그대로 써서 (PrologueBundles + EpilogueBundles)의 비율로 계산하면 답이 얼마로 달라지는가?</p>
+      </div>
+
+
+      <h3 data-passage="pass-boundaries" id="pass-boundaries"><span class="sec">15.1.4</span>pass의 입력·출력과 다시 확인할 성질</h3>
+      <p id="passage-pass-boundaries--d3c46ecc32e6a172" data-passage="pass-boundaries">할당 중 레지스터가 부족해 값을 stack에 저장하고 다시 읽게 되면 load와 store가 늘어난다. 앞서 작성한 기계 IR(Machine IR, MIR)에서 확인한 자원 수요가 달라지므로, 할당 뒤에 바뀐 의존과 마지막 packet을 다시 검사한다.</p>
+      <div class="tbl-wrap"><table><caption>표 15.2 백엔드의 단계 경계를 읽는 기준. 순서와 pass의 존재 여부는 target별로 확인한다</caption><thead><tr><th>단계</th><th>바뀌는 것</th><th>뒤에서 확인할 성질</th></tr></thead><tbody>
+      <tr><td id="passage-pass-boundaries--6295c1243d437645" data-passage="pass-boundaries">합법화·명령어 선택</td><td id="passage-pass-boundaries--da946bb0fb6c9314" data-passage="pass-boundaries">타입, opcode, 주소 계산, 암묵적 피연산자</td><td id="passage-pass-boundaries--54679782cde663c0" data-passage="pass-boundaries">선택 가능한 연산인지, 원래 계산·메모리 효과를 보존하는지</td></tr>
+      <tr><td id="passage-pass-boundaries--440a647f8586606c" data-passage="pass-boundaries">할당 전 스케줄링·pipelining</td><td id="passage-pass-boundaries--715ac8ba70bd01eb" data-passage="pass-boundaries">명령 순서, 반복 배치, 경우에 따라 CFG와 값 전달</td><td id="passage-pass-boundaries--0a1968072f753276" data-passage="pass-boundaries">의존·자원, SSA·PHI와 생존 정보, 시작·마무리 코드</td></tr>
+      <tr><td id="passage-pass-boundaries--0c95761e94622788" data-passage="pass-boundaries">레지스터 할당</td><td id="passage-pass-boundaries--20304de73f7631cf" data-passage="pass-boundaries">물리 이름, copy, spill·reload, 수명 조각</td><td id="passage-pass-boundaries--148ca75145c298ce" data-passage="pass-boundaries">겹치는 레지스터와 tied operand, 호출 보존 규약</td></tr>
+      <tr><td id="passage-pass-boundaries--73bc6df34758353a" data-passage="pass-boundaries">frame 배치·늦은 명령 변환</td><td id="passage-pass-boundaries--0ae4ba133c26955d" data-passage="pass-boundaries">stack offset, 저장·복원, pseudo 확장, 분기 형식</td><td id="passage-pass-boundaries--9003b26fc7899c26" data-passage="pass-boundaries">새 명령의 자원·지연·인코딩 제약</td></tr>
+      <tr><td id="passage-pass-boundaries--37ba77daaef0723b" data-passage="pass-boundaries">packet 구성·코드 방출</td><td id="passage-pass-boundaries--d207f697ea46bd31" data-passage="pass-boundaries">동시 발행 묶음, 전달 형식, 실제 비트열</td><td id="passage-pass-boundaries--e323df31377f5adf" data-passage="pass-boundaries">slot 조합, packet 안의 의존, 즉시값·분기 거리</td></tr>
+      </tbody></table></div>
+      <p id="passage-pass-boundaries--d2ec837f04c116c3" data-passage="pass-boundaries">여기서 <strong>의사 명령(pseudo-instruction)</strong>은 뒤 단계에서 실제 명령으로 낮추기 위해 남겨 둔 중간 표현이다. pseudo 하나가 여러 명령으로 바뀌면 그 뒤에는 새로운 자원 수요가 있다. 스케줄 앞에서 확장하거나, 확장될 자원을 모델링하거나, 확장 뒤에 다시 검사하는 등 target이 택한 경로를 확인해야 한다. 중간 MIR에서 합법이었던 순서가 최종 packet까지 자동으로 합법이라는 가정은 하지 않는다.</p>
+      <p id="passage-pass-boundaries--ec54cb51090fc11f" data-passage="pass-boundaries">예를 들어 할당 중 만든 stack slot은 아직 구체적인 주소가 아니다. frame 배치 뒤에는 실제 offset을 사용하는 저장·복원 명령이 필요하다. 이 명령들이 늘어난 뒤에도 앞서 구한 시간표가 충분한지는 다시 확인해야 한다. <a href="apB-hexagon.html#hexagon-spill">B.4절</a>의 할당 제한 실험에서는 pipeliner가 보고한 II가 같아도 최종 본체의 packet 수가 늘어나는 모습을 볼 수 있다.</p>
+      <details class="aside"><summary>소스 노트: LLVM 23.1.5의 Hexagon pass 순서</summary>
+<p id="passage-pass-boundaries--2665c431808fe502" data-passage="pass-boundaries">LLVM 23.1.5의 commit <code>392dfff97d29b59d77e5cac6d4b6ef2585fe7117</code>에서 Hexagon 경로를 읽는다. <code>HexagonPassConfig::addPreRegAlloc</code>은 최적화 수준 등의 조건에 따라 hardware loop 변환과 <code>MachinePipeliner</code>를 넣는다. <code>addPreSched2</code>에는 copy 결합과 상수 명령 분해가 있고, <code>addPreEmitPass</code>에는 분기 거리 조정, hardware loop 보정, KCFI 검사 삽입, packetizer가 이어진다. packetizer 뒤에도 최적화가 켜지면 global scheduler와 loop alignment가 있다<cite data-ref="llvm23-hexagon"></cite>. 이것은 소스에서 확인한 pass 등록 순서다. 각 입력에서 실행되는 pass와 변환 여부는 옵션·subtarget 조건 및 실제 dump로 확인해야 한다.</p>
+      <p id="passage-pass-boundaries--380b98d69ab58933" data-passage="pass-boundaries">부록 B의 실행 실습은 LLVM 21.1.8과 Hexagon v60에 고정한다. 새 릴리스가 나올 때마다 기존 수치를 덮어쓰지 않고, 새 판을 별도 실행해 차이를 설명하는 것이 재현 기준을 보존하는 방법이다. 위의 최신 소스 조사만으로 23.1.5에서도 실습과 같은 packet이 나온다고 주장하지 않는다.</p>
+      </details>
+
+      <h2 data-passage="map" id="map"><span class="sec">15.2</span>구현을 확인할 소스와 문서</h2>
+      <p id="passage-map--46426f76fd2f9ad4" data-passage="map">Hexagon의 명령 순서를 읽으려면 연산 층을, DMA 작업과 버퍼의 순서를 읽으려면 타일 층을 본다. 칩 전체의 위치와 시각을 함께 계획하는 구현도 있다. 먼저 어떤 층의 결정을 찾는지, 소스와 문서 중 무엇으로 확인할 수 있는지 정한다. 층과 공개 수준은 아래 정의 15.3과 15.4가 정하고, 앞 장의 실제 구현 절과 각 절이 다룬 구현은 표 15.3에 모았다.</p>
+      <details class="aside">
+        <summary>앞 장의 실제 구현 색인</summary>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 15.3 앞 장의 실제 구현 절. 장마다 다룬 개념과 구현을 찾는 색인이다</caption>
+        <thead><tr><th>절</th><th>개념</th><th>다룬 구현</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-map--af3266e6d0f3bba2" data-passage="map"><a href="ch02-machine.html#implementations">2.6</a></td><td id="passage-map--00e5634cc2f818eb" data-passage="map">지연과 예약표를 적는 법</td><td id="passage-map--2c4865f766faae69" data-passage="map">LLVM SchedMachineModel·itinerary, GCC <code>define_insn_reservation</code>, Peano hazard scoreboard</td></tr>
+          <tr><td id="passage-map--94d362738276c994" data-passage="map"><a href="ch03-contract.html#implementations">3.6</a></td><td id="passage-map--f7d5afd348987041" data-passage="map">하드웨어–컴파일러 계약</td><td id="passage-map--3081e20d5af4a399" data-passage="map">TI C6000, Kalray KVX와 CompCert, Hexagon, TPU v2·v3 코어</td></tr>
+          <tr><td id="passage-map--db7dc8ce07623b46" data-passage="map"><a href="ch04-deps.html#implementations">4.7</a></td><td id="passage-map--9faa1a6a164f486b" data-passage="map">의존성 그래프</td><td id="passage-map--dd92a2020c2fa9d4" data-passage="map">LLVM <code>ScheduleDAGInstrs</code>, GCC <code>sched-deps.cc</code></td></tr>
+          <tr><td id="passage-map--d64b9aeca5ff892d" data-passage="map"><a href="ch05-list.html#implementations">5.7</a></td><td id="passage-map--7085ce55ba3ce766" data-passage="map">List scheduling과 packet</td><td id="passage-map--c11696db891035d7" data-passage="map">LLVM <code>MachineScheduler</code>, <code>VLIWMachineScheduler</code>와 packetizer, GCC haifa-sched, Peano AIE 스케줄러</td></tr>
+          <tr><td id="passage-map--ee7e860a857feb60" data-passage="map"><a href="ch06-modulo.html#implementations">6.8</a></td><td id="passage-map--287ab440d4134821" data-passage="map">Modulo scheduling</td><td id="passage-map--37e818e94b132f56" data-passage="map">LLVM <code>MachinePipeliner</code>·<code>ModuloScheduleExpander</code>, GCC SMS, Peano <code>AIEPostPipeliner</code></td></tr>
+          <tr><td id="passage-map--3bc77bf96558e814" data-passage="map"><a href="ch07-registers.html#implementations">7.6</a></td><td id="passage-map--8772543de03c84ca" data-passage="map">레지스터와 수명</td><td id="passage-map--605978b876edbec8" data-passage="map">LLVM MachineScheduler·MachinePipeliner의 압력 추적, Peano post-RA pipeliner, Unison</td></tr>
+          <tr><td id="passage-map--8719c8b9d63c644d" data-passage="map"><a href="ch08-regions.html#implementations">8.7</a></td><td id="passage-map--a1fe368959e6afe0" data-passage="map">분기를 넘는 스케줄링</td><td id="passage-map--b7c5d8d30774e78c" data-passage="map">GCC <code>tracer</code>·<code>sched-rgn</code>·<code>sel-sched</code>, LLVM <code>HexagonEarlyIfConv</code>·<code>TailDuplication</code>·<code>MachineBlockPlacement</code>, Chamois CompCert superblock 검사기</td></tr>
+          <tr><td id="passage-map--2f53107f20d56ea8" data-passage="map"><a href="ch09-loops.html#implementations">9.6</a></td><td id="passage-map--99845ffc61c74f52" data-passage="map">루프 변환과 메모리 의존</td><td id="passage-map--689b14773518b91c" data-passage="map">LLVM LoopAccessAnalysis·LoopVersioning·UnrollAndJam, GCC ia64 투기, TI 반복 수 계약</td></tr>
+          <tr><td id="passage-map--80b8062fef2cf5ac" data-passage="map"><a href="ch10-clusters.html#implementations">10.5</a></td><td id="passage-map--dd58962e77c2e0d9" data-passage="map">클러스터 배정과 이동</td><td id="passage-map--fa72f1f9d122b8c2" data-passage="map">GCC c6x의 side 배정·reshuffle, TI C6000 cross path, VEX</td></tr>
+          <tr><td id="passage-map--71c603045bd87645" data-passage="map"><a href="ch11-isa.html#implementations">11.6</a></td><td id="passage-map--ccccb098a4c09b94" data-passage="map">분기·루프·세대 호환</td><td id="passage-map--8c65ed8f23470855" data-passage="map">LLVM HardwareLoops·HexagonHardwareLoops, Hexagon loop 끝, TI SPLOOP</td></tr>
+          <tr><td id="passage-map--1d377636299fcb9c" data-passage="map"><a href="ch12-tiles.html#implementations">12.8</a></td><td id="passage-map--5a9449733a5249ff" data-passage="map">타일 파이프라인과 버퍼</td><td id="passage-map--3eca1cb096b348ab" data-passage="map">MLIR-AIR async token과 ping-pong, MLIR-AIE buffer descriptor와 lock, TPU v2·v3, Groq TSP</td></tr>
+          <tr><td id="passage-map--84a4b8662d4a709e" data-passage="map"><a href="ch13-async.html#implementations">13.6</a></td><td id="passage-map--015a105364718d1c" data-passage="map">완료 flag와 정적 블록</td><td id="passage-map--2232a5eb9e0ffff2" data-passage="map">VTA dependency queue, TPU sync flag, MLIR-AIE lock과 MLIR-AIR token, Piezo</td></tr>
+          <tr><td id="passage-map--18c8b2b189a183d5" data-passage="map"><a href="ch14-trust.html#implementations">14.7</a></td><td id="passage-map--7a96b7be76d51485" data-passage="map">검증과 최적성</td><td id="passage-map--20efaa33313c0038" data-passage="map">CompCert KVX, Unison, Peano solver 경로, 상용 컴파일러의 최적·휴리스틱 비교</td></tr>
+        </tbody>
+      </table></div>
+      </details>
+
+      <div id="passage-map--589df619b2d3dbaa" data-passage="map" class="def"><span class="head">정의 15.3 (층, layer)</span>
+        <p id="passage-map--410c2dc70981530b" data-passage="map">컴파일러 구성 요소의 층은 그 요소가 시각을 정하는 대상의 단위다. <strong>연산 층</strong>은 연산마다 발행 cycle σ(v)를 정한다. <strong>타일 층</strong>은 DMA 전송과 엔진 작업 같은 타일 작업의 순서와 동기화를 정하고, 작업 안의 cycle은 정하지 않는다. <strong>기계 층</strong>은 칩 전체 연산의 위치와 cycle을 하나의 계획으로 정한다.</p>
+      </div>
+      <div id="passage-map--9d613fdf6c7ba861" data-passage="map" class="def"><span class="head">정의 15.4 (공개 수준)</span>
+        <p id="passage-map--245311e38c38aef2" data-passage="map"><strong>S</strong>는 고정 revision의 소스, <strong>D</strong>는 공식 문서, <strong>P</strong>는 논문과 발표다. 구현이 어떤 분기를 택하는지 보려면 소스를, 사용자가 지켜야 할 계약은 공식 문서를, 저자가 보고한 구조와 실험은 논문과 발표를 본다. 특정 타깃과 옵션에서 무슨 일이 일어났는지는 그 빌드나 실행 기록으로 확인한다.</p>
+      </div>
+      <p id="passage-map--9f8f077cb4258e75" data-passage="map">예를 들어 TPU 발표 자료(P)에서 확인할 수 있는 것은 저자가 설명한 코어 구조다. 지금 실행한 컴파일러가 그 구조에 맞춰 어떤 알고리즘을 사용했는지 확인하려면 구현이나 해당 실행의 기록이 필요하다.</p>
+      <figure class="diagram">
+        <svg viewBox="0 0 640 380" role="img" aria-label="공개 구현을 기계 층, 타일 층, 가속기 코어의 연산 층, 범용 연산 층의 네 띠에 배치하고 공개 수준 S, D, P를 표시한 지도">
+          <defs><marker id="ah11b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--ink-2)"/></marker></defs>
+          <g fill="var(--surface-2)"><rect x="8" y="10" width="624" height="66" rx="6"/><rect x="8" y="84" width="624" height="66" rx="6"/><rect x="8" y="158" width="624" height="66" rx="6"/><rect x="8" y="232" width="624" height="66" rx="6"/></g>
+          <g font-size="13" font-weight="700"><text x="18" y="38">기계 층</text><text x="18" y="112">타일 층</text><text x="18" y="186">연산 층</text><text x="18" y="260">연산 층</text></g>
+          <g font-size="12" class="muted"><text x="18" y="58">칩 전체를 한 계획으로</text><text x="18" y="132">작업 순서와 동기화</text><text x="18" y="206">가속기 코어</text><text x="18" y="280">범용 기반</text></g>
+          <rect class="box" x="160" y="24" width="150" height="38" rx="6"/><text x="235" y="48" text-anchor="middle" font-size="13">Groq TSP · P</text>
+          <rect x="330" y="24" width="210" height="38" rx="6" fill="none" stroke="var(--line-2)" stroke-dasharray="5 4"/><text x="435" y="48" text-anchor="middle" font-size="13">TauLang (연구, TSP 유사 모델)</text>
+          <rect class="box" x="160" y="98" width="130" height="38" rx="6"/><text x="225" y="122" text-anchor="middle" font-size="13">MLIR-AIR · S, P</text>
+          <rect class="box" x="330" y="98" width="130" height="38" rx="6"/><text x="395" y="122" text-anchor="middle" font-size="13">MLIR-AIE · S</text>
+          <line class="arrow" x1="290" y1="117" x2="328" y2="117" marker-end="url(#ah11b)"/>
+          <rect class="box" x="476" y="98" width="148" height="38" rx="6"/><text x="550" y="122" text-anchor="middle" font-size="13">TPU DMA·flag · P</text>
+          <rect class="box" x="160" y="172" width="118" height="38" rx="6"/><text x="219" y="196" text-anchor="middle" font-size="13">Peano · S, D</text>
+          <rect class="box" x="290" y="172" width="118" height="38" rx="6"/><text x="349" y="196" text-anchor="middle" font-size="13">tpc_llvm · S</text>
+          <rect class="box" x="420" y="172" width="98" height="38" rx="6"/><text x="469" y="196" text-anchor="middle" font-size="13">TI C7000 · D</text>
+          <rect class="box" x="530" y="172" width="94" height="38" rx="6"/><text x="577" y="196" text-anchor="middle" font-size="13">TPU 코어 · P</text>
+          <rect class="box" x="160" y="246" width="178" height="38" rx="6"/><text x="249" y="270" text-anchor="middle" font-size="13">LLVM 공통 부품 · S, D</text>
+          <rect class="box" x="350" y="246" width="118" height="38" rx="6"/><text x="409" y="270" text-anchor="middle" font-size="13">Hexagon · S</text>
+          <rect class="box" x="480" y="246" width="118" height="38" rx="6"/><text x="539" y="270" text-anchor="middle" font-size="13">GCC · S, D</text>
+          <line class="arrow" x1="210" y1="246" x2="210" y2="212" marker-end="url(#ah11b)"/>
+          <line class="arrow" x1="300" y1="246" x2="336" y2="212" marker-end="url(#ah11b)"/>
+          <text x="20" y="324" font-size="12" class="muted">S 소스(고정 snapshot) · D 공식 문서 · P 논문·발표</text>
+          <text x="20" y="344" font-size="12" class="muted">세로 화살표: 기반에서 그 위에 만든 구현으로 · 가로 화살표: MLIR-AIR가 MLIR-AIE로 낮춤</text>
+          <text x="20" y="364" font-size="12" class="muted">점선 상자는 제품이 아닌 연구 컴파일러. tpc_llvm은 LLVM 12 기반의 2022년 snapshot</text>
+        </svg>
+        <figcaption id="passage-map--dc91fc0f56ee87cd" data-passage="map">그림 15.2 공개 구현의 층과 공개 수준. 같은 띠 안에서도 공개 수준이 다르면 주장할 수 있는 것이 다르다. 가장 많은 것을 확인할 수 있는 곳은 S 표시가 있는 상자들이다.</figcaption>
+      </figure>
+      <p id="passage-map--225d8b8324a4d8cc" data-passage="map">그림 15.2는 두 정의로 공개 구현을 배치한 지도이고, 표 15.4는 구현별로 처음 열어 볼 파일과 자료의 범위를 적는다.</p>
+      <details class="aside">
+        <summary>공개 구현별 revision과 소스·문서 위치</summary>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 15.4 공개 구현 지도. 마지막 열은 셋째 열의 공개 수준(정의 15.4)에서 나온다</caption>
+        <thead><tr><th>구현</th><th>층</th><th>공개된 것</th><th>고정 revision</th><th>먼저 읽을 곳</th><th>추론하지 말 것</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-map--1bdfca6a788668f3" data-passage="map">LLVM 공통 부품 (MachineScheduler, VLIW scheduler, DFAPacketizer, MachinePipeliner)<cite data-ref="llvm-snapshot llvm-codegen"></cite></td><td data-passage="map">연산 (범용)</td><td data-passage="map">S, D</td><td data-passage="map">llvm-project <code>2d75ce3c</code></td><td id="passage-map--a54d21a33778cc1b" data-passage="map"><code>TargetSchedule.td</code> 주석 → <code>ScheduleHazardRecognizer.h</code> → <code>GenericScheduler::tryCandidate</code> → <code>MachinePipeliner.cpp</code> 머리 주석</td><td id="passage-map--808c4b409bbc7e67" data-passage="map">파일이 있다고 해서 어떤 target에서 그 pass가 돈다고 보지 않는다. 실행 여부는 target의 pass 설정이 정한다</td></tr>
+          <tr><td id="passage-map--b240aab53b1b5e29" data-passage="map">GCC (haifa-sched, SMS, genautomata)<cite data-ref="gcc-snapshot gcc-pipeline-doc"></cite></td><td data-passage="map">연산 (범용)</td><td data-passage="map">S, D</td><td id="passage-map--e5c1ce10bea1a39a" data-passage="map">gcc-mirror/gcc <code>a2a11abf</code></td><td id="passage-map--ea999efdd466867b" data-passage="map">pipeline description 문서 → <code>haifa-sched.cc</code>·<code>modulo-sched.cc</code> 머리 주석</td><td id="passage-map--62b4e9916c65d04b" data-passage="map">2005년 SMS 공지<cite data-ref="gcc-sms-2005"></cite>의 한계를 현재 상태로 읽지 않는다. c6x·ia64 backend의 유지 상태는 소스만으로 알 수 없다</td></tr>
+          <tr><td id="passage-map--319fd44320c76585" data-passage="map">Qualcomm Hexagon backend<cite data-ref="llvm-snapshot" data-loc="lib/Target/Hexagon"></cite></td><td id="passage-map--cf428693a4361e02" data-passage="map">연산 (target)</td><td id="passage-map--8de0b3c47f112c59" data-passage="map">S</td><td data-passage="map">llvm-project <code>2d75ce3c</code></td><td id="passage-map--e0316a5eaea4c243" data-passage="map"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonTargetMachine.cpp#L185"><code>HexagonTargetMachine.cpp</code></a>의 pass 배선 → <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonVLIWPacketizer.cpp"><code>HexagonVLIWPacketizer.cpp</code></a></td><td id="passage-map--fc33f05e3d002351" data-passage="map">같은 packet 안의 새 값 전달(.new)은 Hexagon ISA의 규칙이다. 다른 VLIW의 일반 사실로 옮기지 않는다</td></tr>
+          <tr><td id="passage-map--a170bb1a7888f73d" data-passage="map">AMD Peano (llvm-aie)<cite data-ref="llvm-aie-snapshot"></cite></td><td data-passage="map">연산 (가속기 코어)</td><td data-passage="map">S, D</td><td id="passage-map--39953e5f53162eda" data-passage="map">Xilinx/llvm-aie <code>152bedac</code></td><td id="passage-map--044f8bc5bb695dea" data-passage="map"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/PERF_OPT_GUIDE.md"><code>PERF_OPT_GUIDE.md</code></a> §7·§14 → <code>AIE2Schedule.td</code> 머리 주석 → <code>AIEHazardRecognizer</code> → <code>AIEPostPipeliner</code>·<code>AIESWPSolver</code></td><td id="passage-map--9fbce04017340085" data-passage="map">solver 경로가 있다고 모든 루프를 최적으로 푼다고 보지 않는다. solver는 목표 II 한 값에서, Z3를 넣은 build에서만, offset 자원 hazard를 뺀 모델로 돈다</td></tr>
+          <tr><td id="passage-map--a0e117064946d892" data-passage="map">Intel Gaudi <code>tpc_llvm</code><cite data-ref="tpc-llvm-snapshot"></cite></td><td data-passage="map">연산 (가속기 코어)</td><td id="passage-map--c434175079bc2f23" data-passage="map">S (2022)</td><td id="passage-map--166aadeba82d66dc" data-passage="map">HabanaAI/tpc_llvm <code>7f67b4e2</code> (2022-06-06, LLVM 12)</td><td id="passage-map--e21658575106267a" data-passage="map"><a href="https://github.com/HabanaAI/tpc_llvm/blob/7f67b4e2d2ff8b366661d7f1abef33b55a5d5369/llvm/lib/Target/TPC/TPCLatencyResolver.cpp#L436"><code>TPCLatencyResolver.cpp</code></a>, <a href="https://github.com/HabanaAI/tpc_llvm/blob/7f67b4e2d2ff8b366661d7f1abef33b55a5d5369/llvm/lib/Target/TPC/TPCInstrCompress.cpp#L26"><code>TPCInstrCompress.cpp</code></a></td><td id="passage-map--dd7cbca6bd9b0358" data-passage="map">현재 Gaudi SDK의 컴파일러<cite data-ref="habana-tpc-doc"></cite>와 같은 revision이라고 볼 근거가 없다. 지원 장치와 지연 표도 그 시점의 것이다</td></tr>
+          <tr><td id="passage-map--13af2c9f09d34976" data-passage="map">TI C7000 컴파일러<cite data-ref="ti-c7000-swp"></cite></td><td id="passage-map--137ced7f5e57fcb6" data-passage="map">연산 (DSP 코어)</td><td id="passage-map--3f39d5c348e5b79d" data-passage="map">D</td><td id="passage-map--130e6286a571a091" data-passage="map">문서 페이지(버전 없는 URL)</td><td id="passage-map--32b1bb53f08cfb19" data-passage="map">최적화 가이드 5.1절 Software Pipelining</td><td id="passage-map--5a3e13af4b640a89" data-passage="map">공개 수준 D로는 보고서 항목의 정의까지 주장할 수 있다. 그 너머의 알고리즘은 추론이다</td></tr>
+          <tr><td id="passage-map--34e18838b596a4e7" data-passage="map">MLIR-AIR, MLIR-AIE<cite data-ref="mlir-air-snapshot mlir-aie-snapshot wang2025"></cite></td><td id="passage-map--92345fdfa7e8e42a" data-passage="map">타일</td><td id="passage-map--a58be72076d9aa1c" data-passage="map">S, P</td><td id="passage-map--117415af35dd217f" data-passage="map">mlir-air <code>756e80f4</code>, mlir-aie <code>bb5bda7a</code></td><td id="passage-map--51970d22c446f080" data-passage="map"><a href="https://github.com/Xilinx/mlir-air/blob/756e80f4b5468b96f020904185c391371a2298b7/mlir/include/air/Dialect/AIR/AIROpBase.td#L118"><code>AIROpBase.td</code></a>(async token) → <a href="https://github.com/Xilinx/mlir-air/blob/756e80f4b5468b96f020904185c391371a2298b7/mlir/include/air/Transform/Passes.td#L627">air-dependency</a> → <a href="https://github.com/Xilinx/mlir-air/blob/756e80f4b5468b96f020904185c391371a2298b7/mlir/lib/Conversion/AIRToAIEPass.cpp#L2704"><code>AIRToAIEPass.cpp</code></a> → <a href="https://github.com/Xilinx/mlir-aie/blob/bb5bda7ace16812ffd7ee09b1799389eede393bc/include/aie/Dialect/AIE/IR/AIEOps.td#L1844"><code>aie.use_lock</code></a></td><td id="passage-map--d3bf50bc42d38131" data-passage="map">token은 순서 제약이고 cycle을 정하지 않는다. 논문이 보고한 matmul 효율을 코어 스케줄러의 품질로 읽지 않는다</td></tr>
+          <tr><td id="passage-map--b41f7e5c7ec6c678" data-passage="map">Groq TSP<cite data-ref="abts2020"></cite></td><td id="passage-map--5eb260fa2e31046f" data-passage="map">기계</td><td id="passage-map--95ce541842247730" data-passage="map">P (ISCA 2020)</td><td data-passage="map">—</td><td id="passage-map--4330e2b7b4915f3c" data-passage="map">논문의 초록과 ISA·stream 절</td><td id="passage-map--311810013e6aea2e" data-passage="map">공개된 것은 아키텍처 논문이다. 제품 컴파일러의 알고리즘을 추론하지 않는다. TauLang의 TSP 유사 모델은 Groq의 컴파일러가 아니다</td></tr>
+          <tr><td id="passage-map--f90fe627c334606a" data-passage="map">Google TPU v2/v3, TPUv4i<cite data-ref="norrie2020 jouppi2021"></cite></td><td id="passage-map--fc32953e846d8ef2" data-passage="map">연산 (코어) + 타일 (HBM DMA)</td><td id="passage-map--cec59cc2a99b579c" data-passage="map">P (Hot Chips 32, ISCA 2021)</td><td data-passage="map">—</td><td id="passage-map--c1ec02b7c4ed633d" data-passage="map">Hot Chips 발표의 코어·메모리 슬라이드, ISCA 2021 논문의 교훈 목록</td><td id="passage-map--55bdfd18cfc403fb" data-passage="map">슬라이드는 ISA 명세가 아니다. slot 개수에서 지연이나 encoding 규칙을 추론하지 않는다</td></tr>
+        </tbody>
+      </table></div>
+      </details>
+
+      <h3 data-passage="general" id="general"><span class="sec">15.2.1</span>범용 기반: LLVM, GCC, Hexagon</h3>
+      <p id="passage-general--74e17f134aaee738" data-passage="general">LLVM과 GCC에서는 공통 스케줄링 부품부터 찾고, 타깃이 어떤 전략을 실제로 활성화했는지 확인한다. Hexagon의 packet 형식과 <code>.new</code> 값 전달 규칙은 타깃 쪽에서 확인한다.</p>
+      <p id="passage-general--6eca132e779c9b4a" data-passage="general">LLVM의 <code>MachinePipeliner</code>에는 6.8.1절에서 읽은 SMS 경로 말고 window 알고리즘(<code>WindowScheduler.cpp</code>)도 있다. 기본 설정에서는 SMS를 먼저 시도한다. 두 알고리즘을 각각 돌릴지는 <code>useSwingModuloScheduler</code>와 <code>useWindowScheduler</code>가 <code>-window-sched</code> 옵션, pragma로 지정한 II, SMS가 루프를 바꿨는지를 보고 정한다. 그래서 pipeliner의 결과를 어느 알고리즘이 냈는지는 옵션과 진단 출력으로 확인한다.</p>
+      <p id="passage-general--4797f2533449cd90" data-passage="general">공통 스케줄러와 타깃별 연결 지점<cite data-ref="llvm-snapshot" data-loc="MachinePipeliner.cpp L215–223, L841–858"></cite><cite data-ref="llvm-snapshot" data-loc="WindowScheduler.cpp 머리 주석"></cite><cite data-ref="llvm-snapshot" data-loc="WindowScheduler.cpp L59–65"></cite><cite data-ref="gcc-pipeline-doc"></cite><cite data-ref="gcc-snapshot" data-loc="haifa-sched.cc, sched-rgn.cc, config/c6x/c6x.cc · c6x_gen_bundles"></cite><cite data-ref="gcc-snapshot" data-loc="config/c6x/c6x.cc L235–236, L5569–5570"></cite><cite data-ref="llvm-snapshot" data-loc="HexagonTargetMachine.cpp"></cite></p>
+      <h3 data-passage="accel-core" id="accel-core"><span class="sec">15.2.2</span>가속기 코어 컴파일러: Peano, tpc_llvm, TI C7000</h3>
+      <p id="passage-accel-core--4eb7f70dbbdd5abc" data-passage="accel-core"><strong>Peano.</strong> 슬롯이 충분해도 두 연산을 담을 수 있는 bundle 형식이 있어야 함께 발행할 수 있다. load가 값을 읽는 시점과 store가 기록하는 시점은 메모리 의존의 지연을 정한다. AI Engine의 lock을 쓰는 명령도 의존 그래프에서 순서를 확인한다. 여기서 살펴본 post-RA pipeliner는 lock이 든 루프를 파이프라이닝 후보에서 제외한다.</p>
+      <p id="passage-accel-core--6869696a5abc8ee6" data-passage="accel-core"><strong>tpc_llvm.</strong> 이 책이 읽은 2022년 Gaudi 백엔드에서는 <code>TPCLatencyResolver</code>가 필요한 명령 간격을 맞추고, <code>TPCInstrCompress</code>가 구성된 bundle을 압축한다.</p>
+      <p id="passage-accel-core--07cc43403186d224" data-passage="accel-core"><strong>TI C7000.</strong> 사용자 가이드에서는 최소 안전 반복 수와, 그보다 짧게 실행할 때 선택하는 별도 루프(가이드의 redundant loop, 6.6.3절)를 확인할 수 있다. Peano의 최소 반복 수 계약과 비교할 때도 짧은 실행이 어느 코드로 가는지부터 본다.</p>
+      <p id="passage-accel-core--2f010d3599b7015c" data-passage="accel-core">각 타깃의 예약·bundle 코드와 루프 가이드<cite data-ref="llvm-aie-snapshot" data-loc="AIEBaseSchedule.td"></cite><cite data-ref="llvm-aie-snapshot" data-loc="AIEBundle.h 머리 주석"></cite><cite data-ref="llvm-aie-snapshot" data-loc="AIEBaseSubtarget.cpp · MemoryEdges"></cite><cite data-ref="llvm-aie-snapshot" data-loc="AIEBaseSubtarget.cpp · LockDelays"></cite><cite data-ref="llvm-aie-snapshot" data-loc="AIEPostPipeliner.cpp L169–173"></cite><cite data-ref="tpc-llvm-snapshot" data-loc="TPCLatencyResolver.cpp L436"></cite><cite data-ref="tpc-llvm-snapshot" data-loc="TPCInstrCompress.cpp"></cite><cite data-ref="tpc-llvm-snapshot" data-loc="lib/Target/TPC/latenciesGen*.cpp"></cite><cite data-ref="ti-c7000-swp" data-loc="5.1절"></cite><cite data-ref="llvm-aie-snapshot" data-loc="PERF_OPT_GUIDE.md §7–8"></cite></p>
+      <h3 data-passage="tile-layer" id="tile-layer"><span class="sec">15.2.3</span>타일 층: MLIR-AIR와 MLIR-AIE</h3>
+      <p id="passage-tile-layer--dbe79bdfaeb9bf3d" data-passage="tile-layer">MLIR-AIR에서 계산에 DMA의 완료 토큰을 연결하면 입력이 도착한 뒤에 계산을 시작한다. 이전 사용이 끝나야 다음 타일이 같은 버퍼에 쓸 수 있다는 의존도 토큰으로 표현한다. AI Engine으로 낮추는 일부 경로는 DMA descriptor와 lock으로 이 순서를 구현한다. 코어 명령의 발행 cycle은 그 코어의 컴파일러가 정한다.</p>
+      <p id="passage-tile-layer--e705cd04fc4f712f" data-passage="tile-layer">토큰 인터페이스와 lock으로 낮추는 코드<cite data-ref="mlir-air-snapshot" data-loc="AIROpBase.td L118"></cite><cite data-ref="mlir-air-snapshot" data-loc="Passes.td L627, AIRToAIEPass.cpp"></cite><cite data-ref="mlir-aie-snapshot" data-loc="AIEOps.td · use_lock"></cite></p>
+      <h3 data-passage="static-machines" id="static-machines"><span class="sec">15.2.4</span>기계 층과 공개 기술 자료: Groq TSP, Google TPU</h3>
+      <p id="passage-static-machines--415d2b33f6d79345" data-passage="static-machines">Groq TSP 논문은 컴파일러가 칩의 연산 위치와 시각을 정하는 구조를 설명한다. 이 칩은 메모리 slice를 벡터·행렬 연산 slice 사이에 배치한 "functionally sliced" 구조이고, slice 사이의 값은 producer-consumer stream으로 전달한다. 15.3.4절의 TauLang은 그와 비슷한 기계 모델을 사용한 별도의 연구다.</p>
+      <p id="passage-static-machines--84daabf38dd206f0" data-passage="static-machines">TPU v2·v3의 발표 자료에서는 정적으로 스케줄한 VLIW 코어와, 완료 신호를 보내는 비동기 DMA를 함께 볼 수 있다. 신호가 있다는 것은 13장의 경계 동기화와 연결되지만, 코어가 stall할 때 어떤 단계가 멈추는지는 타깃의 실행 계약으로 따로 확인해야 한다.</p>
+      <p id="passage-static-machines--1f62f035027f60ee" data-passage="static-machines">TSP의 구조와 TPU의 코어·메모리 계약<cite data-ref="abts2020" data-loc="초록"></cite><cite data-ref="yang2026" data-loc="초록"></cite><cite data-ref="norrie2020" data-loc="코어·메모리 슬라이드"></cite><cite data-ref="jouppi2021" data-loc="초록"></cite></p>
+<div id="passage-static-machines--3ff2e90d26a804ef" data-passage="static-machines" class="practice"><span class="head">연습 문제 15.3</span>
+        <p id="passage-static-machines--4e9db5b5966373dd" data-passage="static-machines">다음 주장을 뒷받침하려면 정의 15.4의 어느 수준 자료가 필요한가? 이 장이 든 자료로 뒷받침되지 않는 주장은 어느 것인가? (a) TPU v3 코어는 sync flag에서 stall할 수 있다. (b) Peano를 Z3 없이 build하면 post-RA pipeliner는 solver를 부르지 않는다. (c) TI C7000 컴파일러는 trip count가 작을 때를 대비한 루프를 따로 만들 수 있다. (d) Groq의 컴파일러는 배치와 cycle을 ILP 하나로 푼다.</p>
+      </div>
+      <div id="passage-static-machines--d7708e4aa4f90b2b" data-passage="static-machines" class="practice"><span class="head">연습 문제 15.4</span>
+        <p id="passage-static-machines--d8ccb4f755e417ec" data-passage="static-machines"><code>TPCInstrCompress.cpp</code>가 이미 만들어진 bundle을 입력으로 받는다는 사실은 일곱 역할 가운데 무엇과 무엇의 순서를 말해 주는가? 스케줄러가 압축 결과를 알고 결정하려면 어느 역할이 어느 역할의 정보를 가져야 하는가?</p>
+      </div>
+
+      <h2 data-passage="research" id="research"><span class="sec">15.3</span>연구 지도</h2>
+      <p id="passage-research--079eaede4dc92a80" data-passage="research">소스 코드와 연산 집합이 같아도 배열을 어느 bank에 두느냐에 따라 가능한 발행 시각이 달라진다. 논문을 비교할 때는 저자가 직접 결정한 변수와 기계가 고정한 조건을 먼저 구분한다.</p>
+      <h3 data-passage="four-meanings" id="four-meanings"><span class="sec">15.3.1</span>"schedule"의 네 가지 뜻</h3>
+      <p id="passage-four-meanings--3d69a0d72628ed19" data-passage="four-meanings">상수 곱-덧셈 루프를 한 번 작성해도 x와 y를 같은 bank에 놓으면 최소 II는 2, 다른 bank에 놓으면 1이다. 그림 15.3과 예제 15.4에서 루프를 변환하는 결정, bank를 고르는 결정, load와 store의 발행 cycle을 정하는 결정은 각각 다른 일을 한다. bank의 포트 수와 유닛 지연은 회로가 제공하는 조건이다.</p>
+      <div id="passage-four-meanings--fa2f915a85ae87b2" data-passage="four-meanings" class="def"><span class="head">정의 15.5 (schedule의 네 수준)</span>
+        <p id="passage-four-meanings--aa70e3277ff7c9b6" data-passage="four-meanings">이 책은 연구가 고르는 값을 기준으로 네 수준을 구분한다.</p>
+        <ul>
+          <li id="passage-four-meanings--365913fd5333a502" data-passage="four-meanings"><strong>L1 루프 변환.</strong> 루프 순서, 분할·타일링·벡터화, 계산 위치, 메모리 계층, 명령 치환을 정한다. 출력은 순차 의미로 해석할 수 있는 프로그램이다.</li>
+          <li id="passage-four-meanings--f7ff23d06de65875" data-passage="four-meanings"><strong>L2 공간 배치.</strong> 데이터가 놓일 bank·slice·타일과 연산이 실행될 유닛을 고른다.</li>
+          <li id="passage-four-meanings--2caabc65a8f9a032" data-passage="four-meanings"><strong>L3 발행 cycle 배정.</strong> 각 연산의 발행 시각과 slot을 정한다. 루프에서는 II와 반복 안의 시작 시각 s(v)를 정한다.</li>
+          <li id="passage-four-meanings--7441bc45c5422bd0" data-passage="four-meanings"><strong>L4 하드웨어 제어 시각.</strong> 회로 모듈의 입력·출력 유효 구간, 새 입력을 받을 간격과 제어 방식을 정한다.</li>
+        </ul>
+      </div>
+      <p id="passage-four-meanings--ce8556ccda30e8fe" data-passage="four-meanings">두 분류는 서로 다른 질문에 답한다. 정의 15.3의 층은 구현이 다루는 단위를 말한다. 정의 15.5의 수준은 연구가 고르는 값을 말한다. 한 연구가 두 수준의 값을 함께 정할 수 있다. 예를 들어 배치와 발행 시각을 함께 정하는 연구는 L2와 L3에 걸친다. 고정 ISA용 컴파일러는 L4에서 정한 기계 계약을 입력으로 받는다.</p>
+      <figure class="diagram">
+        <svg viewBox="0 0 640 300" role="img" aria-label="상수 곱-덧셈에 대한 네 수준의 결정: L1 루프 변환, L2 공간 배치, L3 발행 cycle, L4 하드웨어 제어 시각. L2에서 x와 y를 같은 bank에 두면 L3의 II가 1에서 2로 바뀐다">
+          <defs><marker id="ah11c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--ink-2)"/></marker>
+            <marker id="ah11d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--bad)"/></marker></defs>
+          <rect class="box" x="16" y="12" width="250" height="52" rx="6"/><text x="28" y="34" font-size="13" font-weight="700">L1 루프 변환</text><text x="28" y="54" font-size="12" class="muted">분할·vector화·버퍼 수</text>
+          <rect class="box" x="16" y="84" width="250" height="52" rx="6"/><text x="28" y="106" font-size="13" font-weight="700">L2 공간 배치</text><text x="28" y="126" font-size="12" class="muted">버퍼의 bank, 연산의 유닛</text>
+          <rect class="box" x="16" y="156" width="250" height="52" rx="6"/><text x="28" y="178" font-size="13" font-weight="700">L3 발행 cycle 배정</text><text x="28" y="198" font-size="12" class="muted">σ(v), II, s(v)</text>
+          <rect class="box" x="16" y="228" width="250" height="52" rx="6"/><text x="28" y="250" font-size="13" font-weight="700">L4 하드웨어 제어 시각</text><text x="28" y="270" font-size="12" class="muted">유효 구간, 재시작 간격</text>
+          <g font-size="12"><text x="300" y="34">i를 타일로 나누고</text><text x="300" y="52">x 타일 버퍼를 2개 둔다</text>
+          <text x="300" y="106">x와 y를 다른 bank에, 또는 같은 bank에</text>
+          <text x="300" y="178" class="mono">II = 1, s = {L:0, M:2, A:5, S:6}</text><text x="300" y="196" class="mono" style="fill:var(--bad)">같은 bank면 II = 2, s(S) = 7</text>
+          <text x="300" y="250">곱셈기가 매 cycle 입력을 받게 설계</text><text x="300" y="268" class="muted">고정 ISA 컴파일러에는 ①의 사실</text></g>
+          <line class="arrow" x1="141" y1="64" x2="141" y2="82" marker-end="url(#ah11c)"/>
+          <line x1="141" y1="136" x2="141" y2="154" stroke="var(--bad)" stroke-width="2" marker-end="url(#ah11d)"/>
+          <line class="arrow" x1="141" y1="228" x2="141" y2="210" stroke-dasharray="4 3" marker-end="url(#ah11c)"/>
+        </svg>
+        <figcaption id="passage-four-meanings--f05a0ce5eaa3583b" data-passage="four-meanings">그림 15.3 상수 곱-덧셈에 대한 네 수준의 결정. 위 수준의 출력이 아래 수준의 입력이 되고, L4의 시각은 고정 ISA 컴파일러에게 아래에서 주어지는 사실이다. 빨간 화살표는 예제에서 확인되는 L2→L3 결합이다(예제 15.4). L3의 숫자는 vector화하지 않은 루프 본체의 것이다.</figcaption>
+      </figure>
+      <div id="passage-four-meanings--6dca831f2d56e4a6" data-passage="four-meanings" class="example"><span class="head">예제 15.4 (L2의 결정이 L3의 숫자를 바꾼다)</span>
+        <p id="passage-four-meanings--f661841499affcb8" data-passage="four-meanings">x와 y를 다른 bank에 두면 II = 1, s = {L:0, M:2, A:5, S:6}이 가능하다. 같은 bank에 두면 반복마다 load와 store가 포트 하나인 bank를 나눠 쓰므로 ResMII = 2가 되고, II = 2, s = {L:0, M:2, A:5, S:7}이 나온다. 발행 시각으로 센 stage 수 SC도 ⌊6 / 1⌋ + 1 = 7에서 ⌊7 / 2⌋ + 1 = 4로 바뀐다. 배치를 먼저 고정하고 나중에 발행 cycle을 정하는 동안에는 bank 포트 용량이 그대로여서 같은 하한을 지킨다.</p>
+      </div>
+      <div id="passage-four-meanings--6ea24b58fbcafdfa" data-passage="four-meanings" class="prop"><span class="head">성질 15.1 (L1 출력은 II를 정하지 않는다)</span>
+        <p id="passage-four-meanings--0818950622b67990" data-passage="four-meanings">L1 출력과 bank 배정을 아직 정하지 않은 기계 명세를 고정하자. L2에서 고른 배치가 달라지면 가능한 최소 II가 달라질 수 있다. L1 변환이 순차 의미를 보존하더라도, 배정 이후의 최소 II를 알려면 자원과 의존을 다시 계산해야 한다.</p>
+        <details>
+          <summary>증명</summary>
+          <p id="passage-four-meanings--e2d4949d5ce02fba" data-passage="four-meanings" class="proof">같은 L1 출력(상수 곱-덧셈 루프 본체)과 같은 기계 사양에서 L2 결정 하나만 달리하면 예제 15.4처럼 II가 1과 2로 갈린다. 따라서 이 예에서 특정 배정의 최소 II를 알려면 L1 출력과 기계 명세에 더해 어느 bank를 택했는지도 알아야 한다. 이 예제에서 L2와 무관한 것은 RecMII이고, ResMII는 L2에 따라 달라진다. 메모리 연산이 없는 본체처럼 II가 배치와 무관하게 정해지는 루프도 있다. 반복이 8번일 때 가능한 최소 완료 시간도 bank를 나누면 14 cycle, 같은 bank에 두면 16 cycle이다(표 2.2). 16 cycle을 달성하는 시간표는 load를 모아서 먼저 발행한다. 위 예제에서 II = 2를 유지한 시간표라면 한 반복의 길이가 len = 8이므로 성질 6.3의 (N − 1)·II + len에 따라 7 × 2 + 8 = 22 cycle이 걸린다.</p>
+        </details>
+      </div>
+      <p id="passage-four-meanings--2858a80d7726a23c" data-passage="four-meanings">‘Exo로 바꾼 코드를 backend가 II = 1로 스케줄했다’고 쓰면 루프 변환과 발행 간격을 어느 단계가 결정했는지 드러난다.</p>
+      <div class="widget" data-widget="modulo" data-kernel="axpy"></div>
+      <div id="passage-four-meanings--75ecb4a6bbfd1dc0" data-passage="four-meanings" class="practice"><span class="head">실습 15.1</span>
+        <p id="passage-four-meanings--cde1de3e31b8ab4b" data-passage="four-meanings">위젯의 <strong>kernel</strong>을 상수 곱-덧셈과 상수 곱-덧셈 (x·y 같은 bank)로 번갈아 바꾸며 <strong>ResMII 표</strong>, 시도한 II, <strong>s(v)와 stage</strong>를 비교하라. 예제 15.4의 II 1과 2, s(S) 6과 7을 확인하고, <strong>MRT</strong>에서 bank 자원의 칸이 어떻게 차는지 보라. 이 차이를 만든 결정이 어느 수준인지 적어라.</p>
+      </div>
+
+      <h3 data-passage="guarantees" id="guarantees"><span class="sec">15.3.2</span>보장의 종류</h3>
+      <p id="passage-guarantees--53554a114f133c0e" data-passage="guarantees">가장 짧은 시간표를 찾았다는 주장과 그 시간표가 원래와 같은 값을 계산한다는 주장은 근거가 다르다. 논문의 보장 옆에 그 모델과 검사한 대상을 적는다.</p>
+      <div id="passage-guarantees--39a43eb5c13136e9" data-passage="guarantees" class="def"><span class="head">정의 15.6 (보장의 종류)</span>
+        <ul>
+        <li id="passage-guarantees--97e914179147657a" data-passage="guarantees"><strong>의미 보존.</strong> 구성상 보존은 변환 규칙의 정의가 의미를 보존한다. 검사된 변환은 변환 결과마다 의미를 검사한다. 검증된 검사기는 받아들인 결과의 의미 보존을 증명하며, 기계 검증된 컴파일러는 정의한 모델 안에서 전체 변환에 대한 증명을 제공한다.</li>
+        <li id="passage-guarantees--1028e495eb8fb37f" data-passage="guarantees"><strong>최적성과 적합성.</strong> 모델 최적은 정한 비용에서 더 좋은 합법해가 없음을 증명한다. 정적 검사는 타입이나 IR 규칙을 적용해 시각과 자원 사용이 계약에 맞는지 판정한다.</li>
+        <li id="passage-guarantees--ed03dff488b66675" data-passage="guarantees"><strong>시험.</strong> 시뮬레이터, RTL 또는 칩을 실행해 시험한 입력과 구성에서 동작을 확인한다.</li>
+        </ul>
+      </div>
+      <p id="passage-guarantees--0845997ce3af3de0" data-passage="guarantees">표 15.5의 연구로 예를 들면 Halide의 schedule은 구성상 보존, Exo는 검사된 변환, CompCert KVX는 검증된 검사기이자 기계 검증된 컴파일러, Unison은 모델 최적, Filament는 정적 검사, 구조 충돌 모델은 시험에 해당한다.</p>
+      <p id="passage-guarantees--c6efe6bdca05233d" data-passage="guarantees">각 주장이 대상 기계에도 적용되는지 판단하려면 그 주장이 전제하는 실행 규칙을 확인한다. 성질 15.2에서는 인터록 유무가 같은 코드의 결과를 바꾼다.</p>
+
+      <h3 data-passage="l1" id="l1"><span class="sec">15.3.3</span>L1: 루프 변환과 ISA 명세에서 만든 vectorizer</h3>
+      <p id="passage-l1--0ce0e2a6b1e70209" data-passage="l1">Halide에서는 같은 계산을 두고 루프 분할이나 중간 결과를 저장할 위치를 따로 지정할 수 있다<cite data-ref="ragankelley2013"></cite>. Exo에서는 사용자가 타깃 명령과 메모리를 정의하고 변환을 고른다. 컴파일러는 선택한 변환의 의미와 메모리 안전성을 검사한다<cite data-ref="ikarashi2022"></cite>. Exo 2는 변환 연산 자체도 컴파일러 밖에서 정의할 수 있게 한다<cite data-ref="ikarashi2025" data-loc="초록"></cite>.</p>
+      <p id="passage-l1--d38adcce93090b84" data-passage="l1">Diospyros, Isaria, Hydride는 계산을 어떤 타깃 명령으로 표현할지 찾는다<cite data-ref="vanhattum2021 thomas2024 kothari2024"></cite>. 이렇게 고른 명령이 의존 그래프의 입력이 되고, 발행 cycle은 그 뒤의 스케줄러가 결정한다. 명령어 선택이 바뀌면 연산 수와 slot 수요도 바뀐다. 11장의 상수 곱-덧셈에서 post-increment와 hardware loop를 고르면 연산이 8개에서 4개로 줄고 ADD 수요와 ResMII가 4에서 1로 내려간다(표 11.1).</p>
+
+      <h3 data-passage="l3" id="l3"><span class="sec">15.3.4</span>L3: 발행 cycle을 정확히 푸는 연구</h3>
+      <p id="passage-l3--bba1e218fd1e4502" data-passage="l3">값을 받으려면 그 값이 유닛 사이를 얼마나 오래 이동하는지도 알아야 한다. 이동 거리가 유닛의 위치에 따라 달라지는 기계에서는 공간 배치와 발행 cycle을 같이 정해야 할 수 있다.</p>
+      <p id="passage-l3--b5aa53a0fa5d6d0a" data-passage="l3">같은 모델과 비용 함수를 쓰면 정확 탐색의 최적값으로 휴리스틱을 평가할 수 있다. Unison은 발행 시각과 레지스터 할당을 한 제약 모델로 풀었고, 저자들은 시간 제한 안에 명령 946개짜리 함수까지 최적해를 찾았다고 보고한다<cite data-ref="unison2019" data-loc="초록"></cite>.</p>
+      <p id="passage-l3--46d951c43d4fb474" data-passage="l3">TauLang은 Groq TSP 같은 정적 스케줄 가속기를 위한 언어와 컴파일러다. 2026-11-04에 처음 공개되어 11-09에 v3로 개정된 preprint이며, 이 장이 인용하는 숫자는 v2와 v3에서 같다<cite data-ref="yang2026"></cite>. 중심은 stream 위의 값 전달을 적는 등식이다. 이 기계 모델에서 slice는 메모리나 연산 가운데 한 기능을 맡는 세로 영역이고, stream은 slice들을 가로질러 값을 나른다. 인접한 두 slice 사이의 한 칸이 한 hop이며, stream 위의 값은 cycle마다 한 hop씩 나아간다. 생산자 P가 t<sub>issue</sub>(P)에 발행되어 d<sub>func</sub>(P) cycle 뒤 stream에 결과를 쓰고, 소비자 C가 발행 후 d<sub>skew</sub>(C) cycle에 피연산자를 읽는다고 하자. P에서 C까지의 hop 수를 δ라 하면 C가 값을 받을 조건은 다음 등식이다. 식의 +1은 논문이 정한 stream 전달 규칙에 따른다<cite data-ref="yang2026" data-loc="식 (1)"></cite>. 이 hop 수 δ는 13장에서 블록 안 연산의 offset으로 쓴 δ(v)와 다른 기호다.</p>
+      <div id="passage-l3--7bc5d2a959aa3176" data-passage="l3" class="math">t<sub>issue</sub>(P) + d<sub>func</sub>(P) + 1 + δ  =  t<sub>issue</sub>(C) + d<sub>skew</sub>(C)</div>
+      <p id="passage-l3--ec5ba4397224dcba" data-passage="l3">stream 위의 값은 기다려 주지 않고 cycle마다 다음 slice로 넘어가 버리므로 조건이 등식이다. 이 장은 이 등식을 rendezvous 등식이라 부른다. 값을 메모리에 쓴 경우에는 다음 쓰기 전까지 남으므로, 소비자는 값이 보인 뒤 아무 cycle에나 읽으면 되고 조건은 부등식이 된다. δ가 배치에 따라 정해지므로 배치(L2)와 발행 cycle(L3)이 서로를 묶는다. 3장의 EQ 모델이 결과가 정확히 그 cycle에 기록된다는 쓰기 쪽 등식이라면, stream rendezvous는 소비자가 정확히 그 cycle에 읽어야 한다는 읽기 쪽 등식이다.</p>
+      <div id="passage-l3--d16d892f87b34329" data-passage="l3" class="example"><span class="head">예제 15.5 (rendezvous 등식)</span>
+        <p id="passage-l3--7dc4354b9ef9625b" data-passage="l3">P가 cycle 10에 발행되고 d<sub>func</sub>(P) = 2, C가 3 slice 떨어져 있고(δ = 3) d<sub>skew</sub>(C) = 1이면 t<sub>issue</sub>(C) = 10 + 2 + 1 + 3 − 1 = 15다. C를 한 slice 더 멀리 두면(δ = 4) 16이다. 반대로 C가 다른 피연산자 때문에 cycle 15에 묶여 있으면 등식이 δ = 3을 강제하므로 C를 놓을 수 있는 slice가 정해진다. 발행 cycle을 정하는 것과 위치를 정하는 것이 같은 식의 두 변수다.</p>
+      </div>
+      <p id="passage-l3--6aa62dd76bca3c2a" data-passage="l3">TauLang은 MLIR 위의 시간 지정 IR(TauIR)에서 시간 지정을 검사한 뒤, 메모리 이외의 연산은 규칙으로 기능 slice에 배정한다. 텐서 버퍼를 둘 메모리 slice와 연산별 발행 cycle은 정수 선형 계획(ILP) 하나로 세워 CP-SAT로 푼다. 저자들은 일부 cycle을 <code>.at</code>으로 지정하고 나머지를 탐색한 경우 GEMM 블록 1,636개까지 스케줄을 찾았다고 보고한다. 시각을 지정하지 않은 경우에는 주어진 시간 안에 32개에서도 해를 찾지 못했다<cite data-ref="yang2026" data-loc="초록, §4"></cite>.</p>
+      <details class="impl"><summary>평가 조건과 기준선</summary>
+      <p id="passage-l3--19f5216dfde127b4" data-passage="l3">저자들은 자체 TSP 유사 시뮬레이터로 10개 kernel을 세 크기에서 비교했다. 배치 우선 흐름의 지연을 공동 탐색의 지연으로 나눈 비는 기하평균 1.40이다(1.04–2.22). 1.13과 1.24는 세 흐름을 순서대로 비교한 수다. RTL과 시뮬레이터의 cycle 대조는 작은 kernel과 residual block에 한정된다<cite data-ref="yang2026" data-loc="평가 절"></cite>.</p>
+      </details>
+      <p id="passage-l3--cc1c102074ce1953" data-passage="l3">Unison과 TauLang은 둘 다 ①을 주어진 것으로 둔다. Hao 외의 구조 충돌 모델(표 15.5)은 L3의 입력인 ①의 해상도를 다룬다. 무선 통신용 VLIW ASIP의 융합 ALU에서 복소 곱 같은 연산이 발행 몇 cycle 뒤에 내부 덧셈기를 잠깐 쓰는데, 기능 유닛 단위로만 자원을 세면 이 충돌을 놓치거나 보수적으로 막아 NOP을 더 넣게 된다. 해법은 연산마다 파이프라인 단계별 점유를 기록하고 LLVM backend pass로 검사하는 것이다. 저자들은 cycle 정확 simulator와 실제 칩에서 생성 코드를 확인했고, 같은 컴파일러가 만든 in-order 스케줄 대비 평균 23%의 실행 시간 감소를 보고한다. backend와 RTL은 회사 소유라 공개하지 않는다<cite data-ref="hao2026" data-loc="§5.4, 데이터 가용성 진술"></cite>.</p>
+      <div id="passage-l3--6be36ad648bc8783" data-passage="l3" class="example"><span class="head">예제 15.6 (예약표의 해상도)</span>
+        <p id="passage-l3--b95bc998046d284a" data-passage="l3">연산 V는 발행 후 offset 2에서만 용량 1인 유닛 U를 1 cycle 쓰고, 연산 W는 offset 0에서 U를 쓴다. 둘은 독립이고, 다른 slot을 쓰며, V를 cycle 0에 발행했다. 정의 2.5대로 적으면 ρ<sub>V</sub>(U, 2) = 1, ρ<sub>W</sub>(U, 0) = 1이므로 정의 2.6에 따라 V 다음 W의 금지 거리는 2 − 0 = 2 하나뿐이다. W는 cycle 0이나 1에 발행할 수 있고 cycle 2만 금지된다. 거친 모델이 V가 U를 [0, 3) 동안 점유한다고 적으면 금지 거리는 {0, 1, 2}가 되어 W의 가장 이른 발행이 cycle 0에서 3으로 밀린다. 전체 완료 시간이 얼마나 바뀌는지는 W 뒤에 어떤 의존이 있는지에 달려 있다. 정의 2.5의 예약표는 offset마다 수요를 적으므로 이 차이를 표현한다.</p>
+      </div>
+
+      <h3 data-passage="l4" id="l4"><span class="sec">15.3.5</span>L4: 하드웨어 제어의 시각</h3>
+      <p id="passage-l4--54de41095de85f6d" data-passage="l4">회로가 입력을 어느 cycle에 받고 출력은 언제 보이는지 정하면, 컴파일러가 지켜야 할 시간 계약이 된다. Dahlia는 하드웨어 자원에 동시에 두 접근이 들어가는 HLS 프로그램을 시간에 민감한 타입으로 거부한다<cite data-ref="nigam2020"></cite>. Filament는 이 계약을 모듈의 타입에 적는다. 예를 들어 아래 필드의 [T, T + 1)은 신호가 cycle T 한 칸에서 유효하다는 뜻이다.</p>
+<pre id="passage-l4--4f4ef3512ffe52b3" data-passage="l4"><code>comp ToyMul&lt;T: 1&gt;(@[T, T+1] a: 32, @[T, T+1] b: 32) -&gt; (@[T+3, T+4] out: 32);   // 지연 3, 점유 1
+comp ToyMul3&lt;T: 3&gt;(@[T, T+1] a: 32, @[T, T+1] b: 32) -&gt; (@[T+3, T+4] out: 32);  // 점유 3</code></pre>
+      <p id="passage-l4--cb8c1f8ab168b9d5" data-passage="l4"><code>@[T, T+1]</code>은 반열린 구간 [T, T + 1), 곧 cycle T 하나다. 출력 구간의 시작 T + 3은 지연에 대응하고, 사건 T의 재발생 간격(T: 1, T: 3)은 새 입력을 받을 수 있는 최소 간격이다. 예제 기계에서는 연산이 발행부터 연속해서 자원을 점유하므로 이 간격을 점유 cycle 수로 옮길 수 있다. 출력 구간의 길이가 1이라는 것은 모듈 경계에서 값이 그 cycle에만 선 위에 있다는 뜻이며, TauLang의 stream 등식과 같은 성격이다.</p>
+      <p id="passage-l4--664a9c4c25612c90" data-passage="l4">Piezo는 cycle 단위 시각에 기대는 정적 제어와 명시적 신호를 쓰는 동적 제어를 IR 하나에 담는다. 이 연구의 관찰은 정적 부분이 동적 부분의 refinement라는 것, 곧 정적 코드가 허용하는 실행은 같은 의미의 동적 코드가 허용하는 실행의 부분집합이라는 것이다(정의 14.4의 refinement와 같은 포함 관계)<cite data-ref="kim2024"></cite>. 13장의 정적 블록과 완료 flag는 이 관계로 다시 읽을 수 있다. 블록 진입은 flag를 기다리는 동적 제어이고, 블록 안의 T<sub>B</sub> + δ(v)는 정적 제어다.</p>
+
+      <h3 data-passage="verified" id="verified"><span class="sec">15.3.6</span>검증: CompCert KVX</h3>
+      <p id="passage-verified--34f565ee50053fe3" data-passage="verified">곱셈을 cycle 0에 발행해 cycle 3에 r1을 기록하고, 덧셈을 cycle 1에 배치한다고 하자. 인터록이 있다면 덧셈이 새 값이 올 때까지 기다릴 수 있다. 노출 EQ 기계는 cycle 1에 덧셈을 발행해 r1의 이전 값을 읽는다. 두 모델의 검사가 어디까지 적용되는지 가르는 예다.</p>
+      <p id="passage-verified--351bb7dfd404b49b" data-passage="verified">CompCert 계열 연구는 인터록 기계에서 스케줄한 코드가 원 프로그램과 같은 값을 계산한다는 증명을 준다. Six·Boulmé·Monniaux는 기계 검증된 컴파일러 CompCert에 명령 스케줄링을 갖춘 VLIW backend를 넣었다. 대상은 Kalray KVX이고, 제목이 밝히듯 인터록이 있는 VLIW다<cite data-ref="six2020"></cite>. Six 외(CPP 2022)는 분기를 넘어 연산을 옮기는 superblock scheduler를 넣었고, 이전 연구보다 강한 검사기, 곧 superblock을 다루고 기호 실행 중의 rewriting과 레지스터 liveness를 고려한 시뮬레이션 검사를 쓴다고 적는다<cite data-ref="six2022" data-loc="§1"></cite>.</p>
+      <p id="passage-verified--88a049edfd201a6c" data-passage="verified">두 연구는 증명되지 않은 스케줄러가 배치를 제안하고 증명된 검사기가 받을지 정하는 구조다. 14.3절에서 bundle의 순차·병렬 의미를 비교하는 검사 경로를 보았다. 2022년 연구의 평가 대상에는 Cortex-A53, Kalray KV3, SiFive U74가 포함된다<cite data-ref="six2022" data-loc="§8"></cite>.</p>
+      <div id="passage-verified--adb22d61361d4940" data-passage="verified" class="prop"><span class="head">성질 15.2 (인터록 의미론의 검사기는 노출 파이프라인 EQ 기계에서 건전하지 않다)</span>
+        <p id="passage-verified--d4d8b8da428f8d1c" data-passage="verified">인터록 의미론, 곧 소비자가 생산자의 결과를 기다려 stall한다는 의미론에서 원 프로그램과 같은 값을 계산한다는 것은 레지스터 hazard를 검사하지 않는(노출 파이프라인) EQ 모델 기계에서 같은 값을 계산한다는 것을 함의하지 않는다. 따라서 인터록 의미론에서 원 프로그램과 동등한 스케줄을 모두 받아들이는 검사기는 노출 파이프라인 EQ 모델 기계에서 건전하지 않다.</p>
+        <details>
+          <summary>곱셈과 덧셈의 반례</summary>
+          <p id="passage-verified--e456cde0e5725ef8" data-passage="verified" class="proof">반례 하나로 충분하다. 곱셈 M이 r1에 지연 3으로 쓰고, 덧셈 A가 r1을 읽는 원 프로그램을 생각하자. σ(M) = 0, σ(A) = 1인 스케줄을 인터록 의미론으로 실행하면 A는 r1이 준비되는 cycle 3까지 stall한 뒤 새 값을 읽으므로 원 프로그램과 같은 값을 계산한다. 이 스케줄은 인터록 의미론에서 원 프로그램과 동등하므로 그런 검사기는 이것을 받아들인다. 노출 파이프라인 EQ 모델 기계에서는 A가 cycle 1에 발행되어 그때의 r1, 곧 M 이전의 값을 읽는다(정의 2.3, 3.4, 3.6). r1의 이전 값이 M의 결과와 다른 입력에서 같은 스케줄이 다른 값을 계산한다.</p>
+        </details>
+      </div>
+      <p id="passage-verified--83e8785b398471b8" data-passage="verified">성질 3.1의 조건을 갖춘 인터록 기계에서 명령어 사이의 시각은 성능만 바꾸므로 의미 보존 증명이 그것을 다루지 않아도 된다. 노출 파이프라인에서는 지연, 같은 cycle의 쓰기·읽기 순서, multi-cycle nop, stall의 방식(정의 3.5)까지 의미론에 들어가야 한다. 이것이 15.4.3절의 열린 문제다.</p>
+      <p id="passage-verified--a692829a5d9253bc" data-passage="verified">논문을 직접 비교할 때는 표 15.5에서 보장과 평가 조건을 함께 확인한다. 표의 수치는 저자 보고다.</p>
+      <details class="aside">
+        <summary>연구별 모델·보장·평가 조건</summary>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 15.5 연구 비교(수준은 정의 15.5, 보장은 정의 15.6). 보장 열은 저자들의 서술을 이 책이 정의 15.6에 맞춰 분류한 것이다. 같은 수준 안에서도 보장과 평가 대상이 다르면 숫자를 비교하지 않는다</caption>
+        <thead><tr><th>연구</th><th>수준</th><th>문제</th><th>모델 전제</th><th>보장</th><th>artifact</th><th>평가 대상</th><th>장</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-verified--f23e9db34a26128e" data-passage="verified">Halide (PLDI 2013)<cite data-ref="ragankelley2013"></cite></td><td data-passage="verified">L1</td><td id="passage-verified--0694a4fdd98923d9" data-passage="verified">영상 pipeline의 순서·저장·재계산</td><td id="passage-verified--ffc73851c0f7d85d" data-passage="verified">순차 의미의 배열 함수</td><td id="passage-verified--c205b0659c749a6a" data-passage="verified">구성상 보존(schedule은 값을 바꾸지 않음)</td><td data-passage="verified"><a href="https://github.com/halide/Halide">공개</a></td><td id="passage-verified--4347ac77340b2e61" data-passage="verified">멀티코어 CPU와 GPU, 손으로 조정한 코드 대비</td><td data-passage="verified">12</td></tr>
+          <tr><td id="passage-verified--6db35790faaae7cf" data-passage="verified">Exo (PLDI 2022)<cite data-ref="ikarashi2022"></cite></td><td data-passage="verified">L1</td><td id="passage-verified--2d6a76004251510a" data-passage="verified">컴파일러 수정 없이 새 가속기 지원</td><td id="passage-verified--dec7b6b9dcf9f448" data-passage="verified">명령·메모리·설정 상태를 라이브러리로 기술</td><td id="passage-verified--25c0ebd7b1d4033d" data-passage="verified">검사된 변환(동등성, 메모리 안전)</td><td data-passage="verified"><a href="https://github.com/exo-lang/exo">공개</a></td><td id="passage-verified--9d7517d9fb3bb66e" data-passage="verified">신경망 가속기와 AVX-512의 GEMM·CNN</td><td data-passage="verified">12</td></tr>
+          <tr><td id="passage-verified--e11c55384fc5f167" data-passage="verified">Exo 2 (ASPLOS 2025)<cite data-ref="ikarashi2025"></cite></td><td data-passage="verified">L1</td><td id="passage-verified--54148855d4829fab" data-passage="verified">scheduling 연산을 사용자가 정의</td><td id="passage-verified--55d70bda096b0e8d" data-passage="verified">신뢰하는 primitive와 Cursors</td><td id="passage-verified--d5d4257ac2657516" data-passage="verified">검사된 변환(신뢰하는 primitive 위)</td><td id="passage-verified--69f50128389fd849" data-passage="verified">Exo 저장소</td><td id="passage-verified--823896c6e1a87dc8" data-passage="verified">세 플랫폼, 80개 이상 kernel</td><td data-passage="verified">12</td></tr>
+          <tr><td id="passage-verified--739ac87ab95bb411" data-passage="verified">Diospyros (ASPLOS 2021)<cite data-ref="vanhattum2021"></cite></td><td data-passage="verified">L1</td><td id="passage-verified--26ab2e46450d992d" data-passage="verified">DSP kernel의 vector화와 shuffle</td><td id="passage-verified--08cc6eeb4a996390" data-passage="verified">손으로 쓴 rewrite, 추상 비용 모델</td><td id="passage-verified--f80888dd8e69e30b" data-passage="verified">구성상 보존(실수 의미에서 동등성을 보존하는 rewrite). 최종 결과에 Rosette로 translation validation을 선택적으로 적용</td><td data-passage="verified"><a href="https://github.com/cucapra/diospyros">공개</a></td><td id="passage-verified--75dd63f4314a6d22" data-passage="verified">Tensilica Fusion G3, SDK 라이브러리 대비 평균 3.1배</td><td data-passage="verified">— (명령어 선택)</td></tr>
+          <tr><td id="passage-verified--65a12bfa66ada602" data-passage="verified">Isaria (ASPLOS 2024)<cite data-ref="thomas2024"></cite></td><td data-passage="verified">L1</td><td id="passage-verified--b9a9cb92b9212457" data-passage="verified">DSP vectorizer의 자동 생성</td><td id="passage-verified--7b6fcb0fd30886ca" data-passage="verified">ISA interpreter 명세</td><td id="passage-verified--e00ff162fbee79be" data-passage="verified">구성상 보존(명세에 대해 건전한 합성 규칙)</td><td id="passage-verified--f288cc1038fb2e4c" data-passage="verified">artifact(<a href="https://zenodo.org/records/10058900">Zenodo</a>). Xtensa toolchain은 비공개</td><td id="passage-verified--9ae70850644180a1" data-passage="verified">Tensilica DSP, SDK 대비 최대 6.9배</td><td data-passage="verified">— (명령어 선택)</td></tr>
+          <tr><td id="passage-verified--7c7dcb6b0978f1e7" data-passage="verified">Hydride (ASPLOS 2024)<cite data-ref="kothari2024"></cite></td><td data-passage="verified">L1</td><td id="passage-verified--7398659600a6ecbd" data-passage="verified">새 ISA로의 재목적화</td><td id="passage-verified--73750d40b4dd546c" data-passage="verified">공급사 pseudocode 명세</td><td id="passage-verified--fc64160e8aa96cc6" data-passage="verified">구성상 보존(명세 기반 합성)</td><td data-passage="verified"><a href="https://github.com/akothen/Hydride">공개</a></td><td id="passage-verified--7a6785841deb1436" data-passage="verified">x86·Hexagon HVX·ARM, Halide backend 대비</td><td data-passage="verified">— (명령어 선택)</td></tr>
+          <tr><td id="passage-verified--8c103e486116475a" data-passage="verified">Unison (TOPLAS 2019)<cite data-ref="unison2019"></cite></td><td data-passage="verified">L3</td><td id="passage-verified--4bf8c8da0dfe528c" data-passage="verified">레지스터 할당과 스케줄의 통합</td><td id="passage-verified--9d6e5dea37716032" data-passage="verified">LLVM이 낸 함수, 대상의 지연·자원</td><td id="passage-verified--d3c14e963cd0fda1" data-passage="verified">모델 최적(시간 제한 안, 풀린 경우)</td><td data-passage="verified"><a href="https://github.com/unison-code/unison">공개</a></td><td id="passage-verified--5923be2965ac77cb" data-passage="verified">Hexagon·ARM·MIPS 추정, Hexagon 실행</td><td id="passage-verified--e956c5107d4d1956" data-passage="verified">7, 14</td></tr>
+          <tr><td id="passage-verified--4378e28eda91e58e" data-passage="verified">TauLang (preprint 2026)<cite data-ref="yang2026"></cite></td><td id="passage-verified--ead7fb0705e8a59e" data-passage="verified">L2 + L3</td><td id="passage-verified--d40ba7550567ff2a" data-passage="verified">정적 가속기의 배치와 발행 cycle</td><td id="passage-verified--aa573fe15a7dd10d" data-passage="verified">TSP 유사 기계, 고정 지연, stream 등식</td><td id="passage-verified--418f5473db9a23a1" data-passage="verified">정적 검사(시간 지정). 최적성은 CP-SAT 상태에 따름</td><td id="passage-verified--8a4ef301320980fd" data-passage="verified">링크 없음(2026-11-12)</td><td id="passage-verified--3935c5628bddd1b9" data-passage="verified">자체 simulator, 작은 사례 RTL 대조, 실리콘 아님</td><td id="passage-verified--c979eec853034424" data-passage="verified">12, 13, 14</td></tr>
+          <tr><td id="passage-verified--a4027b6c97c1fd13" data-passage="verified">구조 충돌 모델 (Electronics 2026)<cite data-ref="hao2026"></cite></td><td id="passage-verified--f5175a1652744fff" data-passage="verified">① (L3의 입력)</td><td id="passage-verified--00214544c0259030" data-passage="verified">융합 유닛의 단계별 자원 충돌</td><td id="passage-verified--03c7d1a0dccc9567" data-passage="verified">단계별 점유표</td><td id="passage-verified--ff65dc582ce71198" data-passage="verified">시험</td><td id="passage-verified--1f03e4cb95f57104" data-passage="verified">비공개(회사 소유)</td><td id="passage-verified--94a18f4e60e58d55" data-passage="verified">simulator와 실제 칩</td><td id="passage-verified--63aebe5302562166" data-passage="verified">2, 5</td></tr>
+          <tr><td id="passage-verified--060b0c75bcbff851" data-passage="verified">CompCert KVX (OOPSLA 2020)<cite data-ref="six2020"></cite></td><td data-passage="verified">L3</td><td id="passage-verified--a8ec2c4b30aaef00" data-passage="verified">VLIW bundle을 만드는 검증된 backend</td><td id="passage-verified--cde7938ed1c8f75d" data-passage="verified">인터록이 있는 in-order VLIW</td><td data-passage="verified">검증된 검사기, 기계 검증된 컴파일러</td><td data-passage="verified"><a href="https://gricad-gitlab.univ-grenoble-alpes.fr/certicompil/compcert-kvx">공개</a></td><td id="passage-verified--44f14e88a774ae35" data-passage="verified">Kalray KVX</td><td id="passage-verified--12954c70ec0354f5" data-passage="verified">3, 14</td></tr>
+          <tr><td id="passage-verified--154ce798d0ea7e75" data-passage="verified">Superblock 스케줄 (CPP 2022)<cite data-ref="six2022"></cite></td><td data-passage="verified">L3</td><td id="passage-verified--46004e51c3966661" data-passage="verified">분기를 넘는 검증된 스케줄</td><td id="passage-verified--ced526b2f856a47b" data-passage="verified">in-order 프로세서, superblock</td><td data-passage="verified">검증된 검사기, 기계 검증된 컴파일러</td><td id="passage-verified--8bdb7a3d4de840f0" data-passage="verified">같은 저장소</td><td id="passage-verified--5df1564e1f6b2a3f" data-passage="verified">Cortex-A53, Kalray KV3, SiFive U74</td><td id="passage-verified--3e0a706b09b6132c" data-passage="verified">8, 14</td></tr>
+          <tr><td id="passage-verified--a44ed8982b5a11b7" data-passage="verified">Dahlia (PLDI 2020)<cite data-ref="nigam2020"></cite></td><td data-passage="verified">L4</td><td id="passage-verified--fc1e8ad922030c07" data-passage="verified">HLS 설계의 예측 가능성</td><td id="passage-verified--c617d2a482fbdade" data-passage="verified">메모리 포트·bank, 논리 시간</td><td id="passage-verified--4a7e94395a4a5a3a" data-passage="verified">정적 검사(affine type)</td><td data-passage="verified"><a href="https://github.com/cucapra/dahlia">공개</a></td><td id="passage-verified--ba76bce0f9938a17" data-passage="verified">HLS C++로 컴파일, 설계 공간 축소</td><td data-passage="verified">2</td></tr>
+          <tr><td id="passage-verified--c3087deec6498671" data-passage="verified">Calyx (ASPLOS 2021)<cite data-ref="nigam2021"></cite></td><td data-passage="verified">L4</td><td id="passage-verified--25b7e0e10018fc79" data-passage="verified">가속기 생성기의 공통 IR</td><td id="passage-verified--f7632e00220862ed" data-passage="verified">구조와 제어의 분리</td><td id="passage-verified--3c8d3742c12da33f" data-passage="verified">해당 없음(IR 설계)</td><td data-passage="verified"><a href="https://github.com/calyxir/calyx">공개</a></td><td id="passage-verified--410564a0c1a4cf15" data-passage="verified">systolic array 생성기와 명령형 가속기 언어 컴파일러, HLS 대비</td><td id="passage-verified--4e07408562bedb8b" data-passage="verified">3</td></tr>
+          <tr><td id="passage-verified--8a477f99c685b5f2" data-passage="verified">Filament (PLDI 2023)<cite data-ref="nigam2023"></cite></td><td data-passage="verified">L4</td><td id="passage-verified--4fbbd4176b3a0108" data-passage="verified">모듈 시각의 안전한 조합</td><td id="passage-verified--bee11dd22aaf12bf" data-passage="verified">정적 스케줄 pipeline, 사건과 재발생 간격</td><td id="passage-verified--04c03439119b5869" data-passage="verified">정적 검사(timeline type)</td><td data-passage="verified"><a href="https://github.com/cucapra/filament">공개</a></td><td id="passage-verified--8fb9a6f5660653a6" data-passage="verified">(초록에 평가 서술 없음)</td><td data-passage="verified">2</td></tr>
+          <tr><td id="passage-verified--5ac71dea402adfb7" data-passage="verified">Piezo (OOPSLA 2024)<cite data-ref="kim2024"></cite></td><td data-passage="verified">L4</td><td id="passage-verified--b2e74dcfc9504405" data-passage="verified">정적·동적 제어의 통합</td><td id="passage-verified--4961c7eb660c0bd6" data-passage="verified">정적 부분은 동적 부분의 refinement</td><td id="passage-verified--cd898c1f125849ed" data-passage="verified">구성상 보존(refinement를 쓰는 변환)</td><td id="passage-verified--b2a55cdd31a9422e" data-passage="verified">Calyx 확장</td><td id="passage-verified--fe3b512a496f3eec" data-passage="verified">MLIR frontend, systolic array, packet scheduler 생성기</td><td id="passage-verified--3fdba35f04dc8c46" data-passage="verified">13</td></tr>
+        </tbody>
+      </table></div>
+      </details>
+
+      <div id="passage-verified--89cea8d856618c08" data-passage="verified" class="practice"><span class="head">연습 문제 15.5</span>
+        <p id="passage-verified--95b5a701fd09f24e" data-passage="verified">다음 결정을 L1–L4로 나누어라. (a) 타일 크기를 64로 바꾸고 double buffering을 넣는다. (b) weight를 행렬 유닛의 plane 0에 둔다. (c) load를 cycle 3의 LD slot에 둔다. (d) 곱셈기가 3 cycle마다 새 입력을 받도록 회로를 설계한다.</p>
+      </div>
+      <div id="passage-verified--081cfc6dd08dcddc" data-passage="verified" class="practice"><span class="head">연습 문제 15.6</span>
+        <p id="passage-verified--f88d3f2df777dfbb" data-passage="verified">성질 15.2의 반례에서 기계가 노출 파이프라인의 LEQ 모델이라면 σ(A) = 1과 σ(A) = 2인 스케줄은 각각 무엇을 읽는가? LEQ 기계를 위한 검사기는 이 두 스케줄을 받아들여야 하는가?</p>
+      </div>
+
+
+      <h2 data-passage="open" id="open"><span class="sec">15.4</span>열린 문제</h2>
+      <p id="passage-open--91f474461e75ef26" data-passage="open">타깃을 설계하거나 옮길 때는 한 단계의 결정이 다른 단계의 입력을 바꾼다. 버퍼를 다른 bank에 두면 II가 바뀌고, II를 바꾸면 겹쳐 사는 타일 수도 바뀐다. 이처럼 앞 장의 모델을 함께 써야 하는 문제를 고른다.</p>
+      <h3 data-passage="open-joint" id="open-joint"><span class="sec">15.4.1</span>스케줄·버퍼·bank의 공동 최적화</h3>
+      <p id="passage-open-joint--048526ff62419dd9" data-passage="open-joint">12장의 타일 6개 예에서 입력과 출력 버퍼 수를 함께 바꾸면, DMA를 공유하는 비용도 달라진다.</p>
+      <div class="tbl-wrap"><table>
+      <caption>버퍼 수와 DMA 구성에 따른 타일 6개의 완료 시간(cycle). 값은 12.4절과 12장 장 끝 연습문제의 계산이다</caption>
+      <thead><tr><th>버퍼 수 B</th><th>DMA 분리</th><th>DMA 공유</th></tr></thead>
+      <tbody><tr><td id="passage-open-joint--6b86b273ff34fce1" data-passage="open-joint">1</td><td id="passage-open-joint--ff5a1ae012afa5d4" data-passage="open-joint">70</td><td id="passage-open-joint--48449a14a4ff7d79" data-passage="open-joint">80</td></tr><tr><td id="passage-open-joint--d4735e3a265e16ee" data-passage="open-joint">2</td><td data-passage="open-joint">45</td><td id="passage-open-joint--0e17daca5f3e175f" data-passage="open-joint">49</td></tr><tr><td id="passage-open-joint--4e07408562bedb8b" data-passage="open-joint">3</td><td data-passage="open-joint">45</td><td data-passage="open-joint">45</td></tr></tbody>
+      </table></div>
+      <p id="passage-open-joint--247a4a3dbcd841b1" data-passage="open-joint">결정을 하나씩 순서대로 정하는 흐름, 예컨대 TauLang이 기준선으로 쓴 배치 우선 흐름에서는 앞 결정의 손실을 뒤 결정이 되돌리지 못한다.</p>
+      <p id="passage-open-joint--faa609270f084138" data-passage="open-joint">타일 6개에서는 버퍼를 2개에서 3개로 늘리면 공유 DMA의 추가 비용 4 cycle이 사라진다. 같은 버퍼를 다시 쓰기까지 B·II cycle을 확보하는데, 실제 보유 시간 H가 그보다 길면 충돌한다(성질 12.3). 타일을 20개로 늘리면 버퍼 3개에서도 공유 DMA의 작업량이 완료 시간을 제한한다.</p>
+      <details class="impl"><summary>계산: 버퍼 재사용과 DMA 점유가 제한하는 시간</summary>
+        <p id="passage-open-joint--14d136087372957f" data-passage="open-joint">독립 엔진에서 각 작업이 앞 작업 직후에 시작하면 출력 보유 시간 H = 11이다. II = 6에는 버퍼가 2개 이상 필요하고(예제 12.3), 버퍼가 하나라면 간격이 11로 늘어 70 cycle에 끝난다(예제 12.5).</p>
+        <p id="passage-open-joint--a2c283f073d11880" data-passage="open-joint">공유 DMA는 타일마다 4 + 3 = 7 cycle을 쓴다. 타일이 6개면 작업량 하한은 42 cycle이고, 표의 버퍼 3개 시간표는 45 cycle을 달성한다. 20개면 작업량 하한만 140 cycle이 된다. 이때 독립 엔진의 완료 시간은 129 cycle, 알고리즘 12.1로 배치한 공유 DMA는 145 cycle로 16 cycle 차이가 난다(12장 장 끝 연습문제 4).</p>
+      </details>
+      <p id="passage-open-joint--fbe4ab8d044a6cab" data-passage="open-joint">Unison이 레지스터 할당과 스케줄을, TauLang이 배치와 cycle을 한 모델로 묶었듯이 셋을 묶을 수 있지만, 무엇을 목적함수로 둘지(완료 시간, II, SRAM 사용량)부터 정해야 한다.</p>
+      <h3 data-passage="open-ir" id="open-ir"><span class="sec">15.4.2</span>정적 블록과 flag의 IR 의미론</h3>
+      <p id="passage-open-ir--a7a6cd4edf54d1bd" data-passage="open-ir">DMA 완료는 블록이 시작할 수 있는 시점을 알려 준다. 블록 안의 발행은 시작 시각 T<sub>B</sub>에 논리 offset δ를 더해 계획한다. IR에서는 입력이 처음 읽을 때 보이는지, 마지막 읽기 전에 외부가 그 값을 덮는지, 출력 공간과 내부 자원이 비는지 표현해야 한다. 동결이 있으면 δ는 동결 cycle을 빼고 센다(정의 13.4, 13.5).</p>
+      <p id="passage-open-ir--7948d66fd7b39bc7" data-passage="open-ir">MLIR-AIR의 token과 MLIR-AIE의 lock은 작업 사이의 순서를 표현한다(15.2.3절). 15.2.2절에서 본 것처럼 Peano의 post-RA pipeliner는 lock이 든 루프를 변환 후보에서 제외한다. 다음 질문은 고정 offset과 완료 신호를 함께 적었을 때 어떤 규칙으로 블록을 옮기거나 합칠 수 있느냐는 것이다.</p>
+      <p id="passage-open-ir--8c5b4303dd875dc9" data-passage="open-ir">Piezo의 refinement 관계를 빌리면 "정적 블록의 실행이 flag를 기다리는 동적 버전이 허용하는 실행 안에 든다"는 것을 검사 조건으로 쓸 수 있다<cite data-ref="kim2024"></cite>.</p>
+      <p id="passage-open-ir--9afa16e41d400201" data-passage="open-ir">13장의 예제 13.1에서 12장의 45 계획을 표 13.1의 지연으로 실행하면, load 작업 L<sub>0</sub>가 cycle 9에 끝나는데 계획은 tensor 작업 T<sub>0</sub>를 cycle 4에 시작한다. 이 포함 관계가 깨진 사례다. 완료를 기다리는 실행은 이 위반을 피하고, 같은 지연에서 64 cycle에 끝난다(예제 13.3).</p>
+      <h3 data-passage="open-checker" id="open-checker"><span class="sec">15.4.3</span>노출 파이프라인 EQ 기계를 위한 검증된 검사기</h3>
+      <p id="passage-open-checker--4fcffb2513fc5dd2" data-passage="open-checker">노출 EQ 기계에서는 덧셈이 곱셈의 기록보다 먼저 읽으면 이전 레지스터 값을 받는다(성질 15.2). 타일에서는 다음 DMA가 먼저 덮어쓰면 소비자가 뒤 타일의 값을 받는다(14.6절). 두 경우를 검사하려면 각 읽기가 받아야 할 값과 그 값이 보이는 시점, 보유 구간을 표현해야 한다. 이 조건과 자원 예약을 함께 다루는 검사에는 어떤 타깃 의미 모델이 필요한가?</p>
+      <h3 data-passage="open-encoding" id="open-encoding"><span class="sec">15.4.4</span>압축 encoding을 스케줄 목적함수로</h3>
+      <p id="passage-open-encoding--b53bb491052ef64a" data-passage="open-encoding">두 시간표의 완료 시간이 같아도 nop과 packet 경계의 배치에 따라 저장 크기는 달라질 수 있다. wait-N, mask header, stop bit, template 방식의 칸 수 계산은 3.5절에 있다. 15.2.2절에서 본 것처럼 tpc_llvm에서 압축은 이미 만든 bundle을 입력으로 받는 별도 pass이고, Peano에서는 bundle의 유효성이 형식 존재 여부로 정해진다. Peano의 post-RA pipeliner는 stage 수를 통해 코드 크기를 간접적으로 고려하는 휴리스틱 설정을 두고<cite data-ref="llvm-aie-snapshot" data-loc="AIEPostPipeliner.cpp L1526–1527"></cite>, 가이드는 최소 trip count를 낮게 주면 pipeliner가 stage를 줄이고 II를 올려 prologue와 epilogue를 줄인다고 적는다<cite data-ref="llvm-aie-snapshot" data-loc="PERF_OPT_GUIDE.md §7"></cite>.</p>
+      <p id="passage-open-encoding--6681b634264f9a35" data-passage="open-encoding">프로그램 메모리와 II를 맞바꾸는 축이 사용자 계약과 휴리스틱에 이미 드러나 있지만, bundle 형식의 비트 수를 스케줄러의 목적함수로 쓰는 구현은 표 15.4에서 소스를 읽을 수 있는 구현 가운데 이 장이 읽은 범위에서는 찾지 못했다. 공개 수준이 D나 P인 구현에 대해서는 정의 15.4에 따라 이것을 주장할 수 없다.</p>
+      <p id="passage-open-encoding--0f045b2c8b49be1a" data-passage="open-encoding">스케줄러가 encoding 비용을 알면 같은 II 안에서도 연산을 다른 cycle에 두어 명령어 메모리를 줄일 수 있다.</p>
+      <div class="widget" data-widget="encoding" data-preset="demo"></div>
+      <div id="passage-open-encoding--f4ae62b2190211f4" data-passage="open-encoding" class="practice"><span class="head">실습 15.2</span>
+        <p id="passage-open-encoding--0852887aea761da7" data-passage="open-encoding">demo는 20칸에 연산 7개, nop 13칸이며 방식별 칸 수가 wait-N 13, mask 11, stop bit 8, template 8이다(3.5절). 연산 하나를 같은 slot의 다른 cycle로 옮겨 nop이 한 cycle에 모이게 하고 각 방식의 칸 수가 어떻게 바뀌는지 보라. demo의 연산 사이에는 의존이 없다고 보고 slot 제약만 지키는 이동 가운데, 각 방식의 칸 수를 가장 많이 줄이는 이동을 찾아라. 방식마다 고르는 이동이 같은가?</p>
+      </div>
+      <h3 data-passage="open-yardstick" id="open-yardstick"><span class="sec">15.4.5</span>ISA 제안의 잣대로서의 정확 탐색</h3>
+      <p id="passage-open-yardstick--52167591b7cef5fa" data-passage="open-yardstick">기존 기계의 최적이 7이고 새 기계의 탐색 결과가 [6, 8]이라면, 확인된 것은 새 기계의 최적값 범위다. slot 하나를 추가해 기존 배치를 모두 허용한다면 범위를 [6, 7]로 좁힐 수 있다. 어떤 제약을 더하거나 뺐는지 확인하면 제한된 예산의 결과도 비교에 쓸 수 있다.</p>
+      <div id="passage-open-yardstick--8a066817c0533f5b" data-passage="open-yardstick" class="prop"><span class="head">성질 15.3 (완화와 제한의 결론)</span>
+        <p id="passage-open-yardstick--ca9ab034b7a6f1ba" data-passage="open-yardstick">원 문제의 합법 스케줄 집합을 F, 다른 모델의 합법 스케줄 집합을 F′라 하고, 빈 집합의 최소 완료 시간은 ∞로 둔다. 두 집합의 완료 시간은 모두 원 기계의 T(σ)(정의 2.9)로 잰다. F ⊆ F′(F′는 F의 완화)이면 F′ = ∅에서 F = ∅이 나오고, F′의 원소는 F의 원소라는 보장이 없으며, F′ 위의 최소 완료 시간은 F 위의 최소 완료 시간의 하한이다. F′ ⊆ F(F′는 F의 제한)이면 F′의 원소는 F의 원소이고, F′ 위의 최소 완료 시간은 F 위의 최소 완료 시간의 상한이며, F′ = ∅에서는 F에 관해 아무것도 나오지 않는다.</p>
+        <p id="passage-open-yardstick--d79ef0889f660c0b" data-passage="open-yardstick" class="proof">F ⊆ F′이고 F′ = ∅이면 F도 비어 있다. F′에만 있는 원소가 있을 수 있으므로 F′의 원소가 F의 원소라는 보장은 없다. F의 모든 원소가 F′에 있으므로 F′ 위의 최솟값은 F 위의 최솟값보다 크지 않다. F′ ⊆ F이면 F′의 원소는 정의상 F의 원소이므로 F′ 위의 최솟값은 F 위의 최솟값보다 작지 않다. F′가 비어 있어도 F \ F′에 원소가 있을 수 있다.</p>
+      </div>
+      <details class="impl"><summary>Peano solver의 범위와 실패 기록</summary>
+      <p id="passage-open-yardstick--081658dff2702ee7" data-passage="open-yardstick">Peano의 solver는 정해진 II와 stage 범위에서 slot과 메모리 bank를 검사한다. 일부 자원 hazard는 빼고, 명령을 놓을 수 있는 cycle 등은 제한한다. 그 범위의 합법 스케줄이 모두 solver 모델에 포함될 때만 <code>unsat</code>으로 범위 전체의 불가능을 판정할 수 있다(14.7.3절).</p>
+      <p id="passage-open-yardstick--a5ccc61e531d90d2" data-passage="open-yardstick">후보가 나오면 <code>CheckFixedSchedule</code>로 자원까지 다시 검사한다. 후보 하나가 이 검사를 통과하지 못해도 같은 범위의 다른 후보는 합법일 수 있다<cite data-ref="llvm-aie-snapshot" data-loc="AIEPostPipeliner.cpp · applySolver, CheckFixedSchedule; AIESWPSolver.cpp · solveModel"></cite>.</p>
+      </details>
+      <div id="passage-open-yardstick--becaef817704914e" data-passage="open-yardstick" class="practice"><span class="head">연습 문제 15.7</span>
+        <p id="passage-open-yardstick--8e26f4861a2eff47" data-passage="open-yardstick">동료가 ISA 변경 X를 넣은 기계에서 greedy-trap을 탐색 예산 0으로 돌려 "list는 8, 하한은 6이므로 X는 최대 2 cycle을 줄인다"고 보고했다. 성질 15.3에 비추어 이 문장에서 고칠 곳은 무엇인가?</p>
+      </div>
+      <h3 data-passage="open-shape" id="open-shape"><span class="sec">15.4.6</span>입력 크기에 따른 스케줄 선택</h3>
+      <p id="passage-open-shape--a22a5c924e74793a" data-passage="open-shape">입력 배열의 크기(shape)에 따라 루프가 한 번만 돌 수도, 길게 돌 수도 있다. Peano의 정상 상태 kernel을 적어도 한 번 실행하려면 원래 반복 수가 stage 수 NS 이상이어야 한다. 크기를 실행 중에 알 때는 그 조건을 검사해 짧은 루프와 파이프라이닝한 루프 중 하나를 고를 수 있다(6.6.3절의 첫째 방법)<cite data-ref="llvm-aie-snapshot" data-loc="PERF_OPT_GUIDE.md §7–8"></cite>.</p>
+      <p id="passage-open-shape--2db8d1689d1a8f82" data-passage="open-shape">크기 구간마다 다른 시간표를 두면 짧은 입력과 긴 입력에 각각 맞출 수 있다. 대신 코드 여러 벌과 검사 분기를 저장한다. 여기서 비교할 값은 실행 시간, 코드 크기, 컴파일 비용이다.</p>
+
+
+      <h2 data-passage="plan" id="plan"><span class="sec">15.5</span>두 주 읽기 계획</h2>
+      <p id="passage-plan--5dd04a785a6e05e6" data-passage="plan">이 계획은 남이 쓴 코드와 논문을 읽는 일이다. 그 전에 <a href="apB-hexagon.html">부록 B</a>의 종합 실습에서 공개 LLVM toolchain으로 C 루프 하나를 컴파일해 의존 그래프, 할당 전후 MIR, 최종 packet을 읽는다. 할당 제약만 바꿔 두 결과를 나란히 놓으면, 보고된 II가 같아도 최종 kernel의 packet 수가 달라지는 것을 볼 수 있다(<a href="apB-hexagon.html#hexagon-report">B.5절</a>). 표 15.6은 하루 두세 시간을 기준으로 읽을 자료와 남길 기록을 모은 것이다.</p>
+      <details class="aside">
+        <summary>일차별 읽기 자료와 실습</summary>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 15.6 두 주 읽기 계획. 각 날의 산출물이 다음 날의 읽기에 쓰이도록 순서를 정했다</caption>
+        <thead><tr><th>날</th><th>교과서·개관</th><th>논문·문서</th><th>코드</th><th>산출물</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-plan--6b86b273ff34fce1" data-passage="plan">1</td><td id="passage-plan--167ee9e7adbb3c23" data-passage="plan">이 책 2장, 4장. Dragon Book 2판 10.1–10.2<cite data-ref="aho2006" data-loc="10.1–10.2절"></cite></td><td id="passage-plan--679be4441edf4fc6" data-passage="plan">Rau·Fisher 1993<cite data-ref="rau1993"></cite></td><td id="passage-plan--7466a2d793053d08" data-passage="plan">2장의 예약표</td><td id="passage-plan--43333ab61064ac37" data-passage="plan">표 15.1의 역할을 자기 말로</td></tr>
+          <tr><td id="passage-plan--d4735e3a265e16ee" data-passage="plan">2</td><td id="passage-plan--222a23268a0c8df0" data-passage="plan">Cooper·Torczon 3판 12장 앞부분<cite data-ref="cooper2023" data-loc="12장"></cite></td><td id="passage-plan--c1acb0b672a95ebc" data-passage="plan">LLVM <code>TargetSchedule.td</code>·<code>MCSchedule.h</code> 주석</td><td id="passage-plan--0878315e6b4db0ee" data-passage="plan"><code>TargetItinerary.td</code></td><td id="passage-plan--387c135e59e9e66b" data-passage="plan">예제 기계를 WriteRes와 itinerary 두 형식으로 옮긴 초안</td></tr>
+          <tr><td id="passage-plan--4e07408562bedb8b" data-passage="plan">3</td><td id="passage-plan--9686705d240b6eea" data-passage="plan">Dragon Book 10.3<cite data-ref="aho2006" data-loc="10.3절"></cite>. 이 책 5장</td><td id="passage-plan--c7e25dba077fa794" data-passage="plan">Müller 1993<cite data-ref="muller1993"></cite>, Proebsting·Fraser 1994<cite data-ref="proebsting1994"></cite></td><td id="passage-plan--1505a11c917a7626" data-passage="plan"><code>buildSchedGraph</code>, <code>ScheduleHazardRecognizer.h</code>, <code>tryCandidate</code></td><td id="passage-plan--8c2286c10e1c7890" data-passage="plan"><code>tryCandidate</code>의 비교 순서 목록</td></tr>
+          <tr><td id="passage-plan--4b227777d4dd1fc6" data-passage="plan">4</td><td id="passage-plan--8ea2a097b9fd6b55" data-passage="plan">이 책 3장</td><td id="passage-plan--4e29d38ffe486191" data-passage="plan">LLVM CodeGenerator 문서의 VLIW packetizer 절<cite data-ref="llvm-codegen"></cite></td><td id="passage-plan--8ac2d38a0417a82f" data-passage="plan"><code>DFAPacketizer.h</code>, Hexagon pass 배선과 packetizer</td><td id="passage-plan--f99feb00a16f07d7" data-passage="plan">예제 15.1의 경로 그림</td></tr>
+          <tr><td id="passage-plan--ef2d127de37b942b" data-passage="plan">5</td><td id="passage-plan--8b9201a4476a8793" data-passage="plan">Dragon Book 10.5<cite data-ref="aho2006" data-loc="10.5절"></cite>. 이 책 6장</td><td id="passage-plan--855704345a532ce0" data-passage="plan">Lam 1988<cite data-ref="lam1988"></cite>, Rau 1994<cite data-ref="rau1994"></cite>, Llosa 외 1996<cite data-ref="llosa1996"></cite></td><td id="passage-plan--5aaf0eaa66f346ba" data-passage="plan"><code>MachinePipeliner.cpp</code>, <code>ModuloSchedule.h</code>, <code>WindowScheduler.cpp</code> 머리 주석</td><td id="passage-plan--9e1185a63a4d1d60" data-passage="plan">알고리즘 6.1과의 대응표, remark 표</td></tr>
+          <tr><td id="passage-plan--e7f6c011776e8db7" data-passage="plan">6</td><td id="passage-plan--6cd356fd0091b0e8" data-passage="plan">Muchnick 17장<cite data-ref="muchnick1997" data-loc="17장"></cite></td><td id="passage-plan--5197db45ed767221" data-passage="plan">Allan 외 1995 개관<cite data-ref="allan1995"></cite>. GCC pipeline description 문서<cite data-ref="gcc-pipeline-doc"></cite></td><td id="passage-plan--b605a8e133468111" data-passage="plan"><code>haifa-sched.cc</code>·<code>modulo-sched.cc</code> 머리 주석, c6x <code>hwloop_optimize</code></td><td id="passage-plan--37d2440e12ccb3db" data-passage="plan">예제 기계의 <code>define_insn_reservation</code> 판</td></tr>
+          <tr><td id="passage-plan--7902699be42c8a8e" data-passage="plan">7</td><td id="passage-plan--9553c0c79e3d309c" data-passage="plan">복습</td><td data-passage="plan">—</td><td id="passage-plan--592e5590f0c40167" data-passage="plan">(선택) LLVM을 build해 <code>-pass-remarks=pipeliner</code> 출력 보기</td><td id="passage-plan--52886b0c618434e7" data-passage="plan">표 15.1의 LLVM·GCC 열 완성본</td></tr>
+          <tr><td id="passage-plan--2c624232cdd22177" data-passage="plan">8</td><td id="passage-plan--479b624ca3f40d09" data-passage="plan">이 책 7장. Castañeda Lozano·Schulte 2019 개관<cite data-ref="castaneda2019"></cite></td><td id="passage-plan--36b69978ceb28314" data-passage="plan">Peano <code>PERF_OPT_GUIDE.md</code> §2·3·7·14</td><td id="passage-plan--b60950fccf584542" data-passage="plan"><code>AIE2Schedule.td</code>, <code>AIEHazardRecognizer</code>, <code>AIEBaseSubtarget.cpp</code>의 mutation</td><td id="passage-plan--6b43226b1921c5b3" data-passage="plan">어기면 값이 바뀌는 hazard와 시간만 바뀌는 hazard의 분류표(15.1.2절)</td></tr>
+          <tr><td id="passage-plan--19581e27de7ced00" data-passage="plan">9</td><td id="passage-plan--5403fba8fc08f966" data-passage="plan">이 책 14장</td><td id="passage-plan--95cf1f3c39c15017" data-passage="plan">Unison<cite data-ref="unison2019"></cite>, Wilken 외 2000<cite data-ref="wilken2000"></cite></td><td id="passage-plan--9aa369b77016dad7" data-passage="plan"><code>AIEPostPipeliner.cpp</code>, <code>AIESWPSolver.*</code>, <code>AIEInterBlockScheduling.cpp</code></td><td id="passage-plan--470c9da5f4c6f482" data-passage="plan">solver 제약표와 결과 상태의 해석(성질 15.3)</td></tr>
+          <tr><td id="passage-plan--4a44dc15364204a8" data-passage="plan">10</td><td id="passage-plan--293d173395f43fc5" data-passage="plan">이 책 12장, 13장</td><td id="passage-plan--32dc2067c9d39fd1" data-passage="plan">VTA<cite data-ref="moreau2019"></cite>, MLIR-AIR 논문<cite data-ref="wang2025"></cite></td><td id="passage-plan--362678f475ee4bed" data-passage="plan">MLIR-AIR <code>AIR.td</code>, air-dependency, <code>AIRToAIEPass.cpp</code>, MLIR-AIE <code>use_lock</code></td><td id="passage-plan--29749a74cdbdd438" data-passage="plan">token에서 lock까지의 워크시트</td></tr>
+          <tr><td id="passage-plan--4fc82b26aecb47d2" data-passage="plan">11</td><td data-passage="plan">—</td><td id="passage-plan--36740dd49a656963" data-passage="plan">Groq TSP<cite data-ref="abts2020"></cite>, TPU Hot Chips 2020<cite data-ref="norrie2020"></cite>, TPUv4i<cite data-ref="jouppi2021"></cite></td><td id="passage-plan--798ef6b103a5820a" data-passage="plan">TI C7000 가이드, tpc_llvm latency resolver·compress</td><td id="passage-plan--d8f998f34800ef56" data-passage="plan">표 15.4를 공개 수준별 주장 목록으로 다시 쓰기</td></tr>
+          <tr><td id="passage-plan--6b51d431df5d7f14" data-passage="plan">12</td><td data-passage="plan">—</td><td id="passage-plan--b797305cf1a8f800" data-passage="plan">Halide, Exo, Exo 2, Diospyros, Isaria<cite data-ref="ragankelley2013 ikarashi2022 ikarashi2025 vanhattum2021 thomas2024"></cite></td><td id="passage-plan--4a0cf94d3f001bf9" data-passage="plan">(선택) Exo 저장소의 예제</td><td id="passage-plan--8e8e2ba9546195d4" data-passage="plan">L1 연구 노트 두 장(표 15.7)</td></tr>
+          <tr><td id="passage-plan--3fdba35f04dc8c46" data-passage="plan">13</td><td data-passage="plan">—</td><td id="passage-plan--a7731fddc5dd67d1" data-passage="plan">TauLang, 구조 충돌 모델, CompCert KVX(2020·2022), Filament, Piezo<cite data-ref="yang2026 hao2026 six2020 six2022 nigam2023 kim2024"></cite></td><td data-passage="plan">—</td><td id="passage-plan--df4d9b9255905de8" data-passage="plan">노트 세 장</td></tr>
+          <tr><td id="passage-plan--8527a891e2241369" data-passage="plan">14</td><td id="passage-plan--e62176be280206e1" data-passage="plan">종합</td><td data-passage="plan">—</td><td data-passage="plan">—</td><td id="passage-plan--7abacff4f470c6b6" data-passage="plan">15.4절의 문제 하나를 골라 한 쪽 제안: 문제, 모델, 예제 실험, 비교 대상</td></tr>
+        </tbody>
+      </table></div>
+      </details>
+
+      <p id="passage-plan--81cbc15f2370ec7d" data-passage="plan">논문마다 결정 변수, 기계 계약, 비교 기준을 기록한다. 15.3절에서 본 것처럼 같은 단어가 다른 결정을 가리킬 수 있다. 표 15.7은 TauLang으로 채운 예다.</p>
+      <details class="aside">
+        <summary>실제 논문을 읽고 작성한 기록</summary>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 15.7 읽기 노트 양식과 TauLang으로 채운 예. 빈 양식으로 복사해 쓴다<cite data-ref="yang2026"></cite></caption>
+        <thead><tr><th>항목</th><th>적을 내용</th><th>예: TauLang v3</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-plan--7a73f940083f5fda" data-passage="plan">수준</td><td id="passage-plan--ff72de9175b2267c" data-passage="plan">정의 15.5의 L1–L4 가운데 결정 변수가 있는 수준</td><td id="passage-plan--ead7fb0705e8a59e" data-passage="plan">L2 + L3</td></tr>
+          <tr><td id="passage-plan--8f49202e6b549ee5" data-passage="plan">결정 변수</td><td id="passage-plan--5470ca33d1362d02" data-passage="plan">무엇을 바꾸고 무엇을 상수로 두는가</td><td id="passage-plan--17d7d9759aec15dc" data-passage="plan">텐서 버퍼의 위치와 발행 cycle. 기능 slice는 규칙 기반 배치로 고정. d<sub>func</sub>, d<sub>skew</sub>는 상수</td></tr>
+          <tr><td id="passage-plan--19d616cdf15d9cfa" data-passage="plan">기계·의미 모델</td><td id="passage-plan--de04d61ddb94b3e9" data-passage="plan">정의 3.1의 계약(시간, 자원, 가시성, 정지, 인코딩), 예약표의 해상도</td><td id="passage-plan--c3fa8050d6092216" data-passage="plan">고정 지연, stream 등식, 저장 의존은 부등식, 하드웨어가 위반을 감지하지 않음</td></tr>
+          <tr><td id="passage-plan--2d1afbb94bfaebc9" data-passage="plan">보장</td><td id="passage-plan--aa4cca0cf663c64e" data-passage="plan">정의 15.6의 어느 것인가, 어느 모델에 대해서인가</td><td id="passage-plan--f9f535cbd69bb857" data-passage="plan">시간 지정의 정적 검사. 최적성은 CP-SAT의 예산과 상태에 따름</td></tr>
+          <tr><td id="passage-plan--109c1d5ea0f37cb2" data-passage="plan">평가 대상</td><td id="passage-plan--d52f6405fbc6b1a0" data-passage="plan">simulator, RTL, 실리콘, 기준선</td><td id="passage-plan--06625f73a707e700" data-passage="plan">자체 simulator, 작은 사례 RTL 대조, 기준선은 같은 컴파일러의 배치 우선 흐름</td></tr>
+          <tr><td id="passage-plan--dd5886210ef2c0d1" data-passage="plan">숫자</td><td id="passage-plan--f9957751bc3e89bc" data-passage="plan">저자 보고, 조건</td><td id="passage-plan--74c3717e5b03fbab" data-passage="plan">배치 우선 지연 / 공동 탐색 지연의 기하평균 1.40(10 kernel × 3 크기, 저자 보고)</td></tr>
+          <tr><td id="passage-plan--c7c5c1d70c5dec44" data-passage="plan">artifact</td><td id="passage-plan--2387cf62ffadb48b" data-passage="plan">저장소와 확인 날짜</td><td id="passage-plan--a6252f9df1eb535a" data-passage="plan">arXiv 페이지에 링크 없음(2026-11-12)</td></tr>
+          <tr><td id="passage-plan--c195670a3c734c8e" data-passage="plan">이 책과의 연결</td><td id="passage-plan--347f0808981363b8" data-passage="plan">장과 예제 조건</td><td id="passage-plan--725f322b62d27212" data-passage="plan">12–14장, 같은 bank를 쓰는 상수 곱-덧셈</td></tr>
+          <tr><td id="passage-plan--20395e2790b4a72d" data-passage="plan">깨지는 전제</td><td id="passage-plan--c420c6a6f824b59d" data-passage="plan">우리 기계로 옮길 때 성립하지 않는 가정</td><td id="passage-plan--82bcd042f4bf5bf1" data-passage="plan">DMA처럼 지연이 변하는 엔진이 있으면 등식이 성립하지 않음</td></tr>
+          <tr><td id="passage-plan--f87bf61b6bd00470" data-passage="plan">재현</td><td id="passage-plan--0f90911e993fb784" data-passage="plan">직접 돌렸는가, 무엇으로</td><td id="passage-plan--c62e680d0dd62058" data-passage="plan">재현하지 않음</td></tr>
+        </tbody>
+      </table></div>
+      </details>
+
+      <p id="passage-plan--f82a21d3a3783ea4" data-passage="plan">성능을 비교할 때는 같은 입력·타깃·컴파일러로 한 제약만 바꾼다. 하한과 달성 II, 레지스터 압력과 spill, 최종 packet 수와 코드 크기, 컴파일 시간을 기록한다. 짧은 반복과 긴 반복의 비용을 따로 본다. cycle 수에는 모델 계산, 시뮬레이터 관측, 칩 측정 중 어떤 근거를 썼는지 붙인다. 부록 B에서 얻는 증거는 컴파일·어셈블 결과와 정적으로 센 packet 수다.</p>
+      <p id="passage-plan--a2c5ca943db39088" data-passage="plan">구현을 읽을 때는 revision·경로·함수와 함께, 이 코드가 맡는 역할과 읽는 기계 계약을 적는다. 관측한 출력이 있다면 입력, 타깃, 옵션을 같이 남긴다. 그래야 소스에서 읽은 동작과 실제 실행에서 확인한 동작을 나중에 구분할 수 있다.</p>
+      <div id="passage-plan--c71c591e88a8b911" data-passage="plan" class="practice"><span class="head">연습 문제 15.8</span>
+        <p id="passage-plan--37ca8abb7f0377f1" data-passage="plan">Unison(TOPLAS 2019)에 대해 표 15.7의 양식에서 수준, 결정 변수, 보장, 평가 대상 네 칸을 채워라.</p>
+      </div>
+
+      <span id="hexagon-lab" data-moved-to="apB-hexagon.html#hexagon-lab" aria-hidden="true"></span><span id="hexagon-input" data-moved-to="apB-hexagon.html#hexagon-input" aria-hidden="true"></span><span id="hexagon-dag" data-moved-to="apB-hexagon.html#hexagon-dag" aria-hidden="true"></span><span id="hexagon-packets" data-moved-to="apB-hexagon.html#hexagon-packets" aria-hidden="true"></span><span id="hexagon-spill" data-moved-to="apB-hexagon.html#hexagon-spill" aria-hidden="true"></span><span id="hexagon-report" data-moved-to="apB-hexagon.html#hexagon-report" aria-hidden="true"></span><span id="hexagon-invariants" data-moved-to="apB-hexagon.html#hexagon-invariants" aria-hidden="true"></span><span id="hexagon-debug" data-moved-to="apB-hexagon.html#hexagon-debug" aria-hidden="true"></span>
+      <h2 data-passage="pitfalls" id="pitfalls">흔한 오해와 함정</h2>
+      <ol class="pitfalls">
+        <li id="passage-pitfalls--9cfe454cc3d7a7fe" data-passage="pitfalls"><span class="claim">오해: 파일 이름이 역할을 말해 준다.</span> <code>VLIWMachineScheduler.cpp</code>는 packet을 추정하며 순서를 고르는 전략이고, Hexagon의 slot 조합 표는 저장소에 없고 build 때 생성된다(예제 15.1). <code>MachinePipeliner</code> pass의 결과도 SMS가 냈는지 window 알고리즘이 냈는지는 진단으로 확인해야 한다(15.2.1절). 역할은 이름이 아니라 호출 경로와 pass 설정으로 확인한다.</li>
+        <li id="passage-pitfalls--4871f06e4543d091" data-passage="pitfalls"><span class="claim">오해: "Exo로 II = 1을 얻었다."</span> L1 도구는 II를 정하지 않는다. 같은 L1 출력에서 bank 배치 하나로 II가 1과 2로 갈린다(성질 15.1, 예제 15.4).</li>
+        <li id="passage-pitfalls--9eec78969c906f3d" data-passage="pitfalls"><span class="claim">오해: solver 경로가 있는 컴파일러는 루프를 최적으로 푼다.</span> Peano의 solver는 사용자가 지정한 목표 II 한 값에서, Z3를 넣어 build했을 때만, offset이 있는 자원 hazard(itinerary)를 뺀 모델을 stage 수를 고정해 푼다. slot과 bank 충돌은 모델에 들어 있다. Z3 없이 build하면 solver 목록이 비어, 같은 II에서 다른 레지스터 모드를 시도한 뒤 II를 올린다<cite data-ref="llvm-aie-snapshot" data-loc="AIEPostPipeliner.cpp, AIESWPSolver.cpp · getSolvers"></cite>. 결과의 의미는 성질 15.3으로 읽는다.</li>
+        <li id="passage-pitfalls--69ef4d7a263a813a" data-passage="pitfalls"><span class="claim">오해: 논문의 속도 향상은 다른 논문이나 제품의 숫자와 비교할 수 있다.</span> TauLang의 1.40배는 같은 컴파일러 안의 배치 우선 흐름 대비이고, 저자들의 simulator에서 잰 것이다<cite data-ref="yang2026" data-loc="평가 절"></cite>. "TauLang이 Groq 컴파일러보다 1.4배 빠르다"는 기준선과 측정 장소를 모두 바꾼 문장이다.</li>
+      </ol>
+
+      <h2 data-passage="summary" id="summary">요약</h2>
+      <ul>
+        <li id="passage-summary--0fa048dc5c98e108" data-passage="summary">스케줄러 코드베이스는 기계 모델, DAG 생성, hazard 검사, 우선순위·전략, 영역, 후처리, 진단의 일곱 역할로 나누어 읽는다(정의 15.1). 코드에 관한 주장은 고정 snapshot, 경로, 기호와 함께 적는다(정의 15.2).</li>
+        <li id="passage-summary--dfabc7924b97afcd" data-passage="summary">역할을 찾은 뒤에는 그 코드가 믿는 실행 계약(정의 3.1)의 시간, 자원, 가시성, 정지, 인코딩을 먼저 적는다. 같은 선언을 두 소비자가 다르게 읽고, 같은 이름의 옵션을 두 구현이 다르게 센다.</li>
+        <li id="passage-summary--a9f54a8b6f600600" data-passage="summary">공개 구현은 층(연산·타일·기계, 정의 15.3)과 공개 수준(S·D·P, 정의 15.4)으로 배치한다. 공개 수준이 그 자료로 할 수 있는 주장의 범위를 정하고, S와 D가 어긋나면 동작은 S로 판단한다.</li>
+        <li id="passage-summary--e31aaeff49babd87" data-passage="summary">연구의 "schedule"은 루프 변환, 공간 배치, 발행 cycle, 하드웨어 제어 시각의 네 수준 가운데 하나 이상이다(정의 15.5). L1 출력은 II를 정하지 않는다(성질 15.1).</li>
+        <li id="passage-summary--915d119c5471ea49" data-passage="summary">보장은 모델 최적, 구성상 보존, 검사된 변환, 정적 검사, 검증된 검사기, 기계 검증된 컴파일러, 시험으로 나누며 모두 모델에 상대적이다(정의 15.6). 인터록 의미론의 검사기는 노출 파이프라인 EQ 기계에서 건전하지 않다(성질 15.2).</li>
+        <li id="passage-summary--70cbe2b1f80fa2ee" data-passage="summary">완화 모델의 해 없음은 원 문제의 해 없음을, 제한 모델의 해는 원 문제의 해를 함의한다. 그 반대는 성립하지 않는다(성질 15.3). 정확 탐색을 잣대로 쓸 때는 모델과 결과 상태를 함께 적는다.</li>
+        <li id="passage-summary--f4e69c44b439df8e" data-passage="summary">열린 문제는 스케줄·버퍼·bank의 공동 최적화, 정적 블록과 flag의 IR 의미론, 노출 파이프라인 EQ 기계의 검증된 검사기, encoding을 목적함수로 둔 스케줄, ISA 제안의 잣대, 입력 크기에 따른 스케줄 선택이다.</li>
+      </ul>
+      <p id="passage-summary--74355e0775a77d87" data-passage="summary">자기 타깃에 적용할 때는 15.4절의 문제 하나를 고른다. 바꿀 제약과 비교 조건을 정하고, 합법성 검사와 성능 측정에서 각각 어떤 결과가 나와야 제안을 지지할지 적는다.</p>
+
+      <h2 data-passage="notes" id="notes">장 노트</h2>
+      <div class="notes">
+        <p id="passage-notes--cbd7201d721f88e0" data-passage="notes">이 장의 구성은 두 개관 논문의 방식을 따랐다. Castañeda Lozano·Schulte의 개관은 레지스터 할당과 명령 스케줄링의 조합 최적화 연구를 접근마다 한 줄씩, 기법, 범위, 모델에 담은 기계 특성, 최적으로 푼 가장 큰 문제의 크기, 실행 평가 여부로 적은 표로 비교한다<cite data-ref="castaneda2019" data-loc="표 3–4"></cite>. Allan 외의 개관은 software pipelining 알고리즘을 modulo scheduling 계열과 kernel 인식 계열로 나눈다<cite data-ref="allan1995"></cite>. 표 15.5가 연구마다 모델 전제, 보장, 평가 대상을 한 줄에 적는 방식은 앞의 것을 따랐다. 일곱 역할의 경계는 LLVM이 <code>SchedMachineModel</code>, <code>ScheduleDAGInstrs</code>, <code>ScheduleHazardRecognizer</code>, <code>MachineSchedStrategy</code>, packetizer를 나누는 방식<cite data-ref="llvm-snapshot"></cite>과 CodeGenerator 문서의 설명<cite data-ref="llvm-codegen"></cite>을 바탕으로 이 책이 정했다. 교과서로는 Aho 외의 10장<cite data-ref="aho2006" data-loc="10.3–10.5절"></cite>, Cooper·Torczon의 12장<cite data-ref="cooper2023" data-loc="12장"></cite>, Muchnick의 17장<cite data-ref="muchnick1997" data-loc="17장"></cite>을 표 15.6에 배치했다.</p>
+        <p id="passage-notes--33c21838a3c66ae8" data-passage="notes">소스 확인. 표 15.1과 15.2절의 기호와 주석은 정의 15.2의 snapshot에서 원본 파일을 내려받아 확인했다. 앞 장들이 다루지 않은 것은 llvm-aie의 <code>aie2/AIE2Schedule.td</code>, <code>AIEBaseSchedule.td</code>, <code>AIEBundle.h</code>, <code>AIEBaseSubtarget.cpp</code>의 mutation 주석, <code>AIEInterBlockScheduling.cpp</code>의 remark, <code>AIEPostPipeliner.cpp</code>의 trip count·lock 조건, <code>AIESWPSolver.cpp</code>의 <code>solveModel</code>, <code>PERF_OPT_GUIDE.md</code> §7·§8·§14<cite data-ref="llvm-aie-snapshot"></cite>, llvm-project의 <code>-window-sched</code> 옵션과 <code>WindowScheduler.cpp</code><cite data-ref="llvm-snapshot"></cite>, gcc의 <code>c6x_option_override</code>와 <code>hwloop_optimize</code><cite data-ref="gcc-snapshot"></cite>다. TauLang은 2026-11-12 기준 arXiv 최신판인 v3(2026-11-09)를 따랐고, Groq TSP와 TPUv4i의 서술은 초록 범위다. 고정 snapshot이 아닌 최신 branch를 읽을 때는 표 15.1의 이름부터 다시 찾아야 한다.</p>
+        <p id="passage-notes--3062a336a5fb7f8b" data-passage="notes">더 읽을 곳. 이전 판 <a href="12-implementations.html">12장</a>에는 코드베이스마다 "읽으며 답할 질문" 목록, 예제 기계를 TableGen과 GCC 기술 언어로 옮긴 스케치, Peano pipeliner의 흐름도가 있고, 이전 판 <a href="13-research.html">13장</a>에는 연구별 비교표와 TauLang 등식의 메모리 경로 계산이 더 자세히 있다. 이전 판의 정의 번호와 용어는 이 판과 다르다.</p>
+      </div>
+
+      <h2 data-passage="references" id="references">참고문헌</h2>
+      <div class="bibliography"></div>
+
+      <h2 data-passage="exercises" id="exercises">추가 연습문제</h2>
+      <ol class="chapter-exercises">
+        <li id="passage-exercises--4481a2906109c4b8" data-passage="exercises"><span class="stars">★</span>다음을 ① 기계 모델과 ③ hazard 검사로 나누어라: <code>ReleaseAtCycles</code>, <code>DFAPacketizer::canReserveResources</code>, <code>define_insn_reservation</code>, <code>HexagonHazardRecognizer::getHazardType</code>, 점유 3인 예약표, 자원 적합성 검사.
+          <details><summary>답</summary><p id="passage-exercises--8184d8b5eaa1cccb" data-passage="exercises">①: <code>ReleaseAtCycles</code>, <code>define_insn_reservation</code>, 점유 3인 예약표. 모두 사실의 선언이다. ③: <code>canReserveResources</code>, <code>getHazardType</code>, 자원 적합성 검사. 모두 부분 스케줄에 대한 질의다. LLVM에서는 TableGen의 <code>DFAPacketizerEmitter</code>가, GCC에서는 <code>genautomata</code>가 build 때 ①에서 ③의 자동기계를 생성한다.</p></details></li>
+        <li id="passage-exercises--80e8ff86c274e814" data-passage="exercises"><span class="stars">★</span>상수 곱-덧셈에서 bank를 분리하거나 공유할 때 반복 의존 하한, 자원 하한, 달성 II, 발행 stage 수는 각각 얼마인가? 이 값 중 TI 보고서의 항목과 비교할 수 있는 값을 적어라.
+          <details><summary>답</summary><p id="passage-exercises--145177c0289892c8" data-passage="exercises">반복 의존 하한은 TI 보고서의 Loop Carried Dependency Bound에, 자원 하한은 측 배정 전의 하한인 Unpartitioned Resource Bound에, 달성 II는 성공 보고의 ii에 대응한다(15.1.3절). 이 예제의 bank 분리에서 RecMII는 0, 자원 하한은 1, II는 1, SC는 ⌊6 / 1⌋ + 1 = 7이다. bank 공유: RecMII 0, 자원 하한 2, II = 2, ⌊7 / 2⌋ + 1 = 4.</p></details></li>
+        <li id="passage-exercises--b0341677134cf177" data-passage="exercises"><span class="stars">★★</span>llvm-aie <code>152bedac</code>의 <code>AIEBaseSubtarget::getPostRAMutationsImpl</code>이 등록하는 mutation 목록을 읽고, 각각이 4장의 어떤 edge(참 의존, 반의존, 출력 의존, 메모리 순서, 영역 경계)를 만들거나 고치는지 표로 적어라. 타일 층의 동기화를 연산 층 DAG로 들여오는 것은 어느 것인가?</li>
+        <li id="passage-exercises--b32d05620932584b" data-passage="exercises"><span class="stars">★★</span>llvm-project <code>2d75ce3c</code>의 <code>MachinePipelinerImpl::useSwingModuloScheduler</code>와 <code>useWindowScheduler</code>를 읽고, pragma로 II를 지정한 루프에서 SMS가 실패하면 window 알고리즘이 시도되는지 답하라. 같은 루프에 <code>-window-sched=force</code>를 주면 어떻게 되는가?
+          <details><summary>답</summary><p id="passage-exercises--385f71830ea817ed" data-passage="exercises">시도되지 않는다. <code>useWindowScheduler</code>는 pragma II가 있으면 먼저 false를 돌려준다. <code>force</code>이면 <code>useSwingModuloScheduler</code>도 false이므로, pragma II가 있는 루프에 <code>force</code>를 주면 SMS도 window 알고리즘도 돌지 않아 루프는 pipeline되지 않는다. pragma가 없을 때 <code>force</code>이면 SMS를 건너뛰고 window 알고리즘만 쓴다.</p></details></li>
+        <li id="passage-exercises--ee69f5e99d0913db" data-passage="exercises"><span class="stars">★★</span>"TauLang이 Groq 컴파일러보다 1.4배 빠르다"는 문장의 문제를 모두 찾고, 표 15.7의 양식에 맞게 고쳐 써라.
+          <details><summary>답</summary><p id="passage-exercises--5afecb50e9677525" data-passage="exercises">기준선이 다르다. 1.40배는 같은 TauLang 안의 배치 우선 흐름 대비다. 측정 장소가 다르다. 저자들의 TSP 유사 simulator이며 실리콘이 아니다. 지표는 kernel latency의 기하평균이고 30개 사례의 범위는 1.04–2.22배다. preprint이고 코드 링크가 없어 재현하지 않았다. 고친 문장: "저자들의 시뮬레이터에서 배치 우선 지연을 공동 탐색 지연으로 나눈 값이 기하평균 1.40이었다고 보고했다(10 kernel × 3 크기, 저자 보고)."</p></details></li>
+        <li id="passage-exercises--f3d73b3a008ae548" data-passage="exercises"><span class="stars">★★</span>예제 기계의 덧셈(지연 1, ADD 점유 1)을 Filament 문법으로 적어라. Filament의 조합 회로처럼 출력 구간이 입력과 같은 [T, T + 1)인 모듈은 예제 기계로 표현할 수 있는가? 2장의 지연과 예약표 정의에서 근거를 찾아라.</li>
+        <li id="passage-exercises--797e7c4c34010c10" data-passage="exercises"><span class="stars">★★★</span>15.4.1절의 3 × 2 표(B = 1, 2, 3과 DMA 분리·공유)를 써서 버퍼 수와 DMA 공유의 효과를 곱으로 나누어 보라. 버퍼를 먼저 늘린 뒤 DMA를 공유하는 순서와 그 반대 순서에서 각 결정의 효과는 같은가? TauLang의 1.13배 × 1.24배 분해를 읽을 때 이 결과는 무엇을 경고하는가?</li>
+        <li id="passage-exercises--aae95886b5ebd56a" data-passage="exercises"><span class="stars">★★★</span>Wilken·Liu·Heffernan의 PLDI 2000 논문<cite data-ref="wilken2000"></cite>을 읽고 표 15.7의 양식을 채워라. 정의 15.6의 어느 보장이며, 14장의 어느 주장을 뒷받침하는가?</li>
+      </ol>
+
+      <h2 data-passage="solutions" id="solutions">본문 연습 문제 풀이</h2>
+      <div class="solutions">
+        <h3>연습 문제 15.1</h3>
+        <p id="passage-solutions--6bbf60d6cf1e8b2f" data-passage="solutions">탐색 창 [0, 2 · II − 1] 안에 s(S) = 6을 넣어야 하므로 2 · II − 1 ≥ 6, 곧 II ≥ 3.5에서 II = 4다. stage 2개는 마지막 stage 번호 1이므로 LLVM 옵션은 <code>-pipeliner-max-stages=1</code>이고, ⌊6 / II⌋ ≤ 1에서 II = 4다. 두 조건이 같은 II를 허용한다.</p>
+        <h3>연습 문제 15.2</h3>
+        <p id="passage-solutions--41d2cfd737b1365c" data-passage="solutions">소스 기준의 전체는 18N + 9이고 N · II를 넘는 시간은 9다. 9 / (18N + 9) &lt; 0.05에서 9 &lt; 0.9N + 0.45, N &gt; 9.5이므로 N = 10이다. 확인하면 N = 10에서 9 / 189 ≈ 4.8%, N = 9에서 9 / 171 ≈ 5.3%다. 가이드의 식으로 (18 + 9)의 비율을 쓰면 27 / (18N + 27) &lt; 0.05에서 N &gt; 28.5, 곧 N = 29가 나온다(29에서 27 / 549 ≈ 4.9%, 28에서 27 / 531 ≈ 5.1%). 같은 remark로 세 배 가까이 다른 답이 나오므로, 어느 식을 썼는지 함께 적어야 한다.</p>
+        <h3>연습 문제 15.3</h3>
+        <p id="passage-solutions--39d1297923ddf9ce" data-passage="solutions">(a)는 P(Hot Chips 발표)로 뒷받침된다. (b)는 S가 필요하며 llvm-aie의 <code>getSolvers()</code>가 <code>LLVM_WITH_Z3</code>일 때만 solver를 넣는다는 것으로 확인된다. (c)는 D로 뒷받침된다. TI 가이드가 redundant loop를 설명한다. (d)는 이 장의 어느 자료로도 뒷받침되지 않는다. Groq 자료는 P 수준의 아키텍처 논문이다. 텐서 버퍼 배치와 발행 cycle을 ILP 하나로 세워 CP-SAT로 푸는 것은 TauLang 저자들의 컴파일러이고(15.3.4절), 이 연구로 Groq 제품 컴파일러의 구현을 추정할 수 없다.</p>
+        <h3>연습 문제 15.4</h3>
+        <p id="passage-solutions--e133b01d85dfc527" data-passage="solutions">④가 발행 cycle을 정하고 bundle이 만들어진 뒤에 ⑥의 압축이 온다는 순서, 곧 ④ 다음 ⑥이다. 스케줄러가 압축 결과를 알고 결정하려면 ④의 비용 함수가 ⑥의 encoding 규칙, 곧 ①에 적힌 형식 정보를 읽어야 한다. Peano의 <code>AIEBundle.h</code>가 형식 검사를 bundle 표현 안에 둔 것이 그 방향의 한 단계다.</p>
+        <h3>연습 문제 15.5</h3>
+        <p id="passage-solutions--37ea7b6d411dbe05" data-passage="solutions">(a) L1, (b) L2, (c) L3, (d) L4. 고정 ISA 컴파일러에게 (d)는 결정이 아니라 기계 모델의 사실(점유 3)이다.</p>
+        <h3>연습 문제 15.6</h3>
+        <p id="passage-solutions--e2cbeafa1f88e39e" data-passage="solutions">LEQ 모델에서 지연 3인 결과는 발행 다음 cycle부터 발행 + 3까지 어느 때든 기록될 수 있다(정의 3.6). σ(A) = 1이나 2이면 A가 읽는 값은 옛 값일 수도 새 값일 수도 있어 정해지지 않는다. 그러므로 LEQ 기계의 검사기는 두 스케줄을 모두 거부해야 하고, σ(A) ≥ 3인 스케줄만 받아들인다. 인터록 의미론의 검사기는 두 스케줄을 받아들이므로 LEQ 기계에서도 건전하지 않다.</p>
+        <h3>연습 문제 15.7</h3>
+        <p id="passage-solutions--8ec665ae8a159a40" data-passage="solutions">예산 0의 결과는 budget_exhausted이므로 optimal이 아니다. 하한 6은 자원 하한과 사슬 하한이라는 완화에서 나온 값이라, 성질 15.3에 따라 X를 넣은 기계의 최적값이 6 이상이라는 것만 말한다. 상한 8은 list가 찾은 해 하나, 곧 제한에서 나온 값이다. 따라서 X 기계의 최적값은 6과 8 사이라는 것까지만 말할 수 있다. 원래 기계에서 greedy-trap의 최적값 7(성질 5.5)을 기준으로 개선량은 7 − T*<sub>X</sub>여서 −1에서 1 cycle 사이다. X가 선택지만 늘린다면 기존의 7 cycle 배치도 쓸 수 있어 개선량은 0에서 1 cycle이다. 정확한 개선량은 새 최적값까지 증명한 뒤 계산한다.</p>
+        <h3>연습 문제 15.8</h3>
+        <p id="passage-solutions--b2cccfb1e7bdb009" data-passage="solutions">수준: L3(레지스터 할당 포함). 결정 변수: 연산의 발행 cycle과 레지스터 배정, spill과 이동 같은 프로그램 변환의 선택. 보장: 모델 최적이며, Unison의 모델과 비용 함수, 시간 제한 안에서 풀린 함수에 한한다. 평가 대상: Hexagon·ARM·MIPS에서 LLVM 대비 추정 속도 향상 1.1–10%(저자 보고), Hexagon에서는 실제 실행으로 추정을 확인.</p>
+      </div>
+      <details data-passage="solutions" class="formal-notes" id="formal-notes">
+        <summary>선택 읽기 · 형식 증명 자료</summary>
+        <p id="passage-solutions--3331e97ded7bc827" data-passage="solutions">본문의 정의와 계산을 증명 보조기 Lean 4로 확인하는 자료다. VLIW를 공부하는 데 이 자료나 Lean 지식은 필요하지 않다. 형식화된 명세와 증명까지 확인하려는 독자를 위해 원본의 파일과 정리 이름을 모았다.</p>
+        <div class="aside"><span class="head">코드베이스를 읽는 법</span>
+        <p id="passage-solutions--76a31568bcb55c27" data-passage="solutions">이 장은 대부분 공개 구현과 연구의 개관이어서, Lean 저장소 <code>vliw-lean</code>에는 수학적인 주장만 옮겼다. 이 절의 내용은 <code>Vliw/Ch11/Reading.lean</code>에 있다. 경로의 <code>Ch11</code>과 정리 이름의 <code>11</code>은 개정 전 장 번호다.</p>
+        <ul>
+          <li id="passage-solutions--f6aecc354b18cb1c" data-passage="solutions">15.1.1절의 장부와 재검사는 14장의 검사기로 적었다. <code>recheck_catches_undercount</code>는 장부가 예약을 덜 세어 통과시킨 스케줄을 독립 재검사가 거부함을 보이고, <code>recheck_passes_overcount</code>는 장부가 실제보다 더 세면 그 장부에서 합법인 스케줄이 실제 기계의 재검사도 통과함을 보인다. 그런 스케줄은 길어질 수 있지만 꼭 길어지는 것은 아니다.</li>
+          <li id="passage-solutions--90e8bb48d865a446" data-passage="solutions">예제 15.2의 창 조건은 <code>InWindow</code>이고, <code>inWindow_iff_stageCount_le</code>가 stage 수의 조건과 같음을 보인다.</li>
+          <li id="passage-solutions--5e6dfd2c9f3e95b5" data-passage="solutions">예제 15.3의 두 식은 <code>remarkCycles</code>와 <code>guideCycles</code>다. 정의 15.1–15.6은 분류여서 형식화하지 않았다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">연구 지도의 두 성질</span>
+        <p id="passage-solutions--c9730a9cc686bd90" data-passage="solutions">성질 15.1은 <code>Vliw/Ch11/Levels.lean</code>, 15.3.4–15.3.5절의 시각 모델은 <code>Timing.lean</code>, 성질 15.2는 <code>Interlock.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--eefe2cbba3a4931a" data-passage="solutions">성질 15.1은 <code>l1_output_does_not_fix_ii</code>다. 예제 루프의 본체는 같은데 bank 배치에 따라 가장 작은 II가 1 또는 2가 되므로(<code>minII_separate</code>, <code>minII_shared</code>), 본체만의 함수로 II를 정할 수 없다. 증명은 반례 하나이고, bank에 민감한 연산이 없는 본체에서는 II가 배치와 상관없이 정해진다.</li>
+          <li id="passage-solutions--18881542492a71f3" data-passage="solutions">성질 15.2는 3장의 기계 위에서 적었다. <code>interlockSound_of_noBundleWaw</code>는 인터록 기계가 한 명령어 안에서 같은 레지스터에 두 번 쓰지 않는 모든 스케줄에서 순차 실행과 같은 값을 읽음을 보이고, 3장 성질 3.1에서 나온다. 반례 <code>maProg</code>에서는 같은 스케줄이 노출 파이프라인 EQ 기계에서 옛 값을 읽는다(<code>maProg_not_eqSound</code>). 그래서 인터록 의미로 검증한 검사기는 노출 파이프라인 EQ 기계에서 건전하지 않다(<code>interlock_checker_unsound_on_eq</code>).</li>
+          <li id="passage-solutions--6d4dc12edb023172" data-passage="solutions">연습 문제 15.6의 답은 σ(A) = 3과 4에서만 확인했고, 모든 σ(A) ≥ 3에 대한 증명은 없다.</li>
+          <li id="passage-solutions--48b23be557b4d251" data-passage="solutions">예제 15.4–15.6의 숫자는 <code>Vliw/Ch11/Examples.lean</code>에서 컴파일러가 다시 계산한다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">완화와 제한</span>
+        <p id="passage-solutions--fe21d9f258f203e1" data-passage="solutions">성질 15.3은 <code>Vliw/Ch11/Relaxation.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--9dcd74058b2b3bdd" data-passage="solutions">성질 15.3은 <code>prop11_3</code>이다. 임의의 해 집합 둘과 목적 함수에 대해 증명했고, 해가 없는 경우의 ∞는 값이 없는 것으로 적었다.</li>
+          <li id="passage-solutions--79a1da642f6b470a" data-passage="solutions">이 성질을 앞 장의 정의와 이었다. <code>lowerBound_of_relax</code>는 완화의 모든 해에 대한 하한이 원 문제에서도 14장의 뜻으로 하한임을, <code>upper_of_restrict</code>는 제한의 해의 완료 시간이 원 문제의 최소 완료 시간 이상임을 보인다.</li>
+          <li id="passage-solutions--fbdf9cc013da2c05" data-passage="solutions">15.4.5절의 solver 모델은 완화와 제한이 섞인 경우다. <code>mixed_unsat</code>는 일부 자원만 적은 기계에서 II와 stage 수를 고정한 문제에 해가 없으면, 원래 기계에서도 같은 II와 같은 stage 수에 해가 없음을 보인다.</li>
+        </ul>
+      </div>
+      </details>
+    
+    <section class="reader-tools" id="reader-tools" aria-label="함께 읽기" data-repo="https://github.com/Maokami/vliw-compiler-book-public">
+      <h2>함께 읽기</h2>
+      <p>문장을 선택하거나 문단을 지정해 링크와 인용문을 복사할 수 있습니다.</p>
+      <button type="button" id="choose-passage" aria-pressed="false" hidden>문단 고르기</button>
+      <a href="https://github.com/Maokami/vliw-compiler-book-public/discussions">질문·토론</a>
+      <a href="https://github.com/Maokami/vliw-compiler-book-public/issues">수정 제안과 처리 상태</a>
+      <a href="reader-guide.html">이용 안내</a>
+      <small>원고 리비전 <code title="76933671f1b8ea76f4538c73a38dd5d4045189b3">7693367</code></small>
+    </section>
+    </article>
+  </main>
+</div>
+<script src="assets/refs.js"></script>
+<script src="assets/cite-index.js"></script>
+<script src="assets/course.js"></script>
+<script src="assets/engine-core.js"></script>
+<script src="assets/engine-accel.js"></script>
+<script src="assets/w-core.js"></script>
+<script src="assets/w-accel.js"></script>
+</body>
+</html>

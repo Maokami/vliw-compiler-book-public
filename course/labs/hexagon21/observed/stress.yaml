@@ -1,0 +1,61 @@
+--- !Analysis
+Pass:            pipeliner
+Name:            schedule
+Function:        axpy
+Args:
+  - String:          'Schedule found with Initiation Interval: '
+  - II:              '2'
+  - String:          ', MaxStageCount: '
+  - MaxStageCount:   '1'
+...
+--- !Passed
+Pass:            pipeliner
+Name:            schedule
+Function:        axpy
+Args:
+  - String:          'Pipelined succesfully!'
+...
+--- !Missed
+Pass:            regalloc
+Name:            LoopSpillReloadCopies
+Function:        axpy
+Args:
+  - NumSpills:       '2'
+  - String:          ' spills '
+  - TotalSpillsCost: '2.000000e+01'
+  - String:          ' total spills cost '
+  - NumReloads:      '3'
+  - String:          ' reloads '
+  - TotalReloadsCost: '3.000000e+01'
+  - String:          ' total reloads cost '
+  - String:          generated in loop
+...
+--- !Missed
+Pass:            regalloc
+Name:            SpillReloadCopies
+Function:        axpy
+Args:
+  - NumSpills:       '3'
+  - String:          ' spills '
+  - TotalSpillsCost: '2.062500e+01'
+  - String:          ' total spills cost '
+  - NumReloads:      '4'
+  - String:          ' reloads '
+  - TotalReloadsCost: '3.062500e+01'
+  - String:          ' total reloads cost '
+  - NumVRCopies:     '1'
+  - String:          ' virtual registers copies '
+  - TotalCopiesCost: '6.250000e-01'
+  - String:          ' total copies cost '
+  - String:          generated in function
+...
+--- !Analysis
+Pass:            prologepilog
+Name:            StackSize
+Function:        axpy
+Args:
+  - NumStackBytes:   '16'
+  - String:          ' stack bytes in function '''
+  - Function:        axpy
+  - String:          ''''
+...

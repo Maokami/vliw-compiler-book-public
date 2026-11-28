@@ -1,0 +1,27 @@
+--- !Analysis
+Pass:            pipeliner
+Name:            schedule
+Function:        axpy
+Args:
+  - String:          'Schedule found with Initiation Interval: '
+  - II:              '2'
+  - String:          ', MaxStageCount: '
+  - MaxStageCount:   '1'
+...
+--- !Passed
+Pass:            pipeliner
+Name:            schedule
+Function:        axpy
+Args:
+  - String:          'Pipelined succesfully!'
+...
+--- !Analysis
+Pass:            prologepilog
+Name:            StackSize
+Function:        axpy
+Args:
+  - NumStackBytes:   '0'
+  - String:          ' stack bytes in function '''
+  - Function:        axpy
+  - String:          ''''
+...

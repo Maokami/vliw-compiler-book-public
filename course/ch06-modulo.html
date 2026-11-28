@@ -1,0 +1,769 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>6장. Modulo scheduling · VLIW 컴파일러</title>
+<link rel="stylesheet" href="assets/course.css">
+<link rel="stylesheet" href="assets/w-core.css">
+<link rel="stylesheet" href="assets/w-accel.css">
+<meta name="book-source-commit" content="76933671f1b8ea76f4538c73a38dd5d4045189b3"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
+<body>
+<div class="layout">
+  <aside class="sidebar" aria-label="목차"></aside>
+  <button class="menu-btn" type="button" aria-label="목차 열기">☰ 목차</button>
+  <main>
+    <article class="content book">
+      <div class="chapter-no">제2부 · 블록과 루프</div>
+      <h1 data-passage="chapter-start" id="chapter-start">6장. Modulo scheduling</h1>
+
+      <p id="passage-chapter-start--331ddd000e51f0c7" data-passage="chapter-start">루프 본체를 여러 번 펼치면 5장의 list scheduler가 한 묶음 안에서 서로 다른 반복의 연산을 겹쳐 놓을 수 있다. 각 묶음을 따로 스케줄해 차례로 실행하면, 다음 묶음은 앞 묶음의 마지막 store가 끝날 때까지 기다린다. 상수 곱-덧셈에서 입력과 출력 배열이 겹치지 않으면 다음 load는 그 store가 쓴 값을 기다릴 이유가 없다.</p>
+      <p id="passage-chapter-start--8af3f2f1b688477e" data-passage="chapter-start"><strong>modulo scheduling</strong>은 반복을 일정한 간격으로 시작하도록 스케줄을 만든다. 정상 상태에 들어가면 새 반복의 연산과 앞선 반복에서 남은 연산이 같은 배치로 다시 나타난다. 컴파일러는 그 배치를 루프 본체로 만들어 되풀이할 수 있다.</p>
+
+      <div class="crux"><span class="label">핵심 질문</span>
+        <p id="passage-chapter-start--84d85bed3ba9729a" data-passage="chapter-start">루프 본체 하나의 스케줄을 겹쳐 실행할 때 반복을 얼마나 자주 시작할 수 있고, 그 스케줄을 어떻게 찾아 코드로 만드는가?</p>
+      </div>
+
+
+      <h2 data-passage="swp" id="swp"><span class="sec">6.1</span>software pipelining</h2>
+      <p id="passage-swp--ee1ea1e6c628dd97" data-passage="swp"><strong>소프트웨어 파이프라이닝(software pipelining)</strong>은 앞선 반복이 실행 중일 때 새 반복을 시작하도록 루프를 바꾼다. 예제에서 다섯 번째 반복의 load를 얼마나 앞당길 수 있는지 비교한다.</p>
+      <div id="passage-swp--0129e76860a01301" data-passage="swp" class="example"><span class="head">예제 6.1 (두 묶음 사이의 대기)</span>
+        <p id="passage-swp--dac2c2869553ab07" data-passage="swp">반복 여덟 번을 네 번씩 나눈다. 첫 묶음의 load를 cycle 0~3에 하나씩 발행하면, 마지막 반복의 L<sub>3</sub>는 cycle 3에, S<sub>3</sub>는 6 cycle 뒤인 cycle 9에 발행된다(표 1.2). 이 store가 cycle 10에 끝난 뒤 L<sub>4</sub>로 둘째 묶음을 시작하면 10 cycle을 더 써서 전체는 20 cycle이다.</p>
+        <p id="passage-swp--c23cd9614e175899" data-passage="swp">그림 6.1에서는 L<sub>3</sub>를 받은 LD 유닛이 다음 cycle에 다시 비므로 L<sub>4</sub>를 cycle 4에 발행한다. 뒤의 네 반복이 모두 6 cycle 앞당겨지고, S<sub>7</sub>은 cycle 13에 발행되어 14에 끝난다. 묶음 사이에 파이프라인을 비웠다가 다시 채우는 시간이 사라진다.</p>
+      </div>
+      <p id="passage-swp--870c8e71aa82533f" data-passage="swp">U번 펼친 묶음을 하나씩 끝까지 실행하면 묶음마다 U + 6 cycle이 든다(성질 1.1). U개 반복을 모두 채운 묶음에서는 반복당 (U + 6)/U = 1 + 6/U cycle이다. U를 키우면 이 비용은 줄지만 본체가 커지고, N이 U의 배수가 아니면 나머지를 따로 처리한다.</p>
+      <div id="passage-swp--2a3952f32ddbb3fb" data-passage="swp" class="def"><span class="head">정의 6.1 (software pipelining)</span>
+        <p id="passage-swp--6434a923b6361a90" data-passage="swp">루프를 바꾸어 연속한 반복들의 연산이 시간적으로 겹치게 실행되도록 하는 변환을 software pipelining이라 한다. 바꾼 루프에서 되풀이되는 본체를 kernel이라 하며, kernel 한 번에는 원래 루프의 여러 반복에서 온 연산이 들어 있다.</p>
+      </div>
+      <details class="impl"><summary>계산 확인: 묶음 크기와 반복당 시간</summary>
+        <p id="passage-swp--4027a452ccb6c55b" data-passage="swp">1 + 6/U에 U = 1, 4, 12를 대입하면 반복당 7, 2.5, 1.5 cycle이다.</p>
+      </details>
+      <details class="impl"><summary>선택 읽기: 서로 다른 반복의 연산을 한 본체에 묶기</summary>
+        <p id="passage-swp--102dfef0a27ee8a2" data-passage="swp">Allan 외는 연산열 {ABC}<sup>n</sup>을 A{BCA}<sup>n−1</sup>BC로 다시 묶는다<cite data-ref="allan1995" data-loc="초록"></cite>. 새 본체를 반복 번호까지 써서 보면 B<sub>i</sub>, C<sub>i</sub>, A<sub>i+1</sub>이다. 의존과 자원 제약이 허용하면 이 연산들을 한 cycle에 발행할 수 있다.</p>
+      </details>
+      <p id="passage-swp--406dc362930f672c" data-passage="swp"><strong>modulo scheduling</strong>은 반복 하나의 시간표를 정하고, 모든 반복을 같은 모양으로 일정한 간격마다 시작하는 software pipelining 방법이다. 그림 6.1은 예제 루프를 매 cycle 하나씩 시작한 것이다.</p>
+      <p id="passage-swp--b5c24e96fc73ed1b" data-passage="swp">그림의 반복 시작 간격 <strong>II</strong>는 1 cycle이다. 처음 일부 반복만 진행하는 구간이 <strong>prologue</strong>, 모든 단계가 겹쳐 같은 명령어 형태가 반복되는 정상 구간이 <strong>kernel</strong>, 새 반복 없이 남은 연산을 마치는 구간이 <strong>epilogue</strong>다. 그림의 stage는 반복 하나의 시간표를 II cycle씩 나눈 구간이고, SC는 그 구간의 수다(정의 6.2).</p>
+      <figure class="diagram frames wide">
+        <div class="frame" data-caption="cycle 0 (prologue): 반복 0이 L0으로 시작한다. bundle에는 L 하나뿐이고 나머지 세 slot은 비어 있다.">
+          <svg viewBox="0 0 640 270" role="img" aria-label="상수 곱-덧셈 II=1 modulo 스케줄, cycle 0까지 발행된 연산">
+            <g font-size="12" class="mono muted" text-anchor="middle"><text x="114" y="22">0</text><text x="151" y="22">1</text><text x="188" y="22">2</text><text x="225" y="22">3</text><text x="262" y="22">4</text><text x="299" y="22">5</text><text x="336" y="22">6</text><text x="373" y="22">7</text><text x="410" y="22">8</text><text x="447" y="22">9</text><text x="484" y="22">10</text><text x="521" y="22">11</text><text x="558" y="22">12</text><text x="595" y="22">13</text></g>
+            <rect x="96" y="30" width="222" height="168" style="fill:var(--c-hl);fill-opacity:.10"/>
+            <text x="207" y="216" text-anchor="middle" font-size="12" class="muted">prologue</text>
+            <rect x="318" y="30" width="74" height="168" style="fill:var(--c-hl);fill-opacity:.22"/>
+            <text x="355" y="216" text-anchor="middle" font-size="12" class="muted">kernel</text>
+            <rect x="392" y="30" width="222" height="168" style="fill:var(--c-hl);fill-opacity:.10"/>
+            <text x="503" y="216" text-anchor="middle" font-size="12" class="muted">epilogue</text>
+            <rect x="96" y="28" width="37" height="172" style="fill:none;stroke:var(--ink-2);stroke-width:2"/>
+            <g class="grid"><line x1="96" y1="30" x2="614" y2="30"/><line x1="96" y1="51" x2="614" y2="51"/><line x1="96" y1="72" x2="614" y2="72"/><line x1="96" y1="93" x2="614" y2="93"/><line x1="96" y1="114" x2="614" y2="114"/><line x1="96" y1="135" x2="614" y2="135"/><line x1="96" y1="156" x2="614" y2="156"/><line x1="96" y1="177" x2="614" y2="177"/><line x1="96" y1="198" x2="614" y2="198"/></g>
+            <g font-size="12"><text x="8" y="45">반복 0</text><text x="8" y="66">반복 1</text><text x="8" y="87">반복 2</text><text x="8" y="108">반복 3</text><text x="8" y="129">반복 4</text><text x="8" y="150">반복 5</text><text x="8" y="171">반복 6</text><text x="8" y="192">반복 7</text></g>
+            <rect x="98" y="32" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="114" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L0</text>
+            <text x="8" y="242" font-size="13"><tspan font-weight="700">cycle 0</tspan> (prologue) · bundle {L0}</text>
+          </svg></div>
+        <div class="frame" data-caption="cycle 2 (prologue): 반복 2가 시작되고 반복 0의 M0이 발행된다. bundle {L2, M0}. stage 1에는 연산이 없어 아무 반복도 그 stage에서 일하지 않는다.">
+          <svg viewBox="0 0 640 270" role="img" aria-label="상수 곱-덧셈 II=1 modulo 스케줄, cycle 2까지 발행된 연산">
+            <g font-size="12" class="mono muted" text-anchor="middle"><text x="114" y="22">0</text><text x="151" y="22">1</text><text x="188" y="22">2</text><text x="225" y="22">3</text><text x="262" y="22">4</text><text x="299" y="22">5</text><text x="336" y="22">6</text><text x="373" y="22">7</text><text x="410" y="22">8</text><text x="447" y="22">9</text><text x="484" y="22">10</text><text x="521" y="22">11</text><text x="558" y="22">12</text><text x="595" y="22">13</text></g>
+            <rect x="96" y="30" width="222" height="168" style="fill:var(--c-hl);fill-opacity:.10"/>
+            <text x="207" y="216" text-anchor="middle" font-size="12" class="muted">prologue</text>
+            <rect x="318" y="30" width="74" height="168" style="fill:var(--c-hl);fill-opacity:.22"/>
+            <text x="355" y="216" text-anchor="middle" font-size="12" class="muted">kernel</text>
+            <rect x="392" y="30" width="222" height="168" style="fill:var(--c-hl);fill-opacity:.10"/>
+            <text x="503" y="216" text-anchor="middle" font-size="12" class="muted">epilogue</text>
+            <rect x="170" y="28" width="37" height="172" style="fill:none;stroke:var(--ink-2);stroke-width:2"/>
+            <g class="grid"><line x1="96" y1="30" x2="614" y2="30"/><line x1="96" y1="51" x2="614" y2="51"/><line x1="96" y1="72" x2="614" y2="72"/><line x1="96" y1="93" x2="614" y2="93"/><line x1="96" y1="114" x2="614" y2="114"/><line x1="96" y1="135" x2="614" y2="135"/><line x1="96" y1="156" x2="614" y2="156"/><line x1="96" y1="177" x2="614" y2="177"/><line x1="96" y1="198" x2="614" y2="198"/></g>
+            <g font-size="12"><text x="8" y="45">반복 0</text><text x="8" y="66">반복 1</text><text x="8" y="87">반복 2</text><text x="8" y="108">반복 3</text><text x="8" y="129">반복 4</text><text x="8" y="150">반복 5</text><text x="8" y="171">반복 6</text><text x="8" y="192">반복 7</text></g>
+            <rect x="98" y="32" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="114" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L0</text>
+            <rect x="172" y="32" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="188" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M0</text>
+            <rect x="135" y="53" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="151" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L1</text>
+            <rect x="172" y="74" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="188" y="87" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L2</text>
+            <text x="8" y="242" font-size="13"><tspan font-weight="700">cycle 2</tspan> (prologue) · bundle {L2, M0}</text>
+          </svg></div>
+        <div class="frame" data-caption="cycle 5 (prologue의 끝): bundle {L5, M3, A0}. 마지막 stage(S, stage 6)를 실행하는 반복이 아직 없다. prologue는 (SC − 1)·II = 6 cycle이다.">
+          <svg viewBox="0 0 640 270" role="img" aria-label="상수 곱-덧셈 II=1 modulo 스케줄, cycle 5까지 발행된 연산">
+            <g font-size="12" class="mono muted" text-anchor="middle"><text x="114" y="22">0</text><text x="151" y="22">1</text><text x="188" y="22">2</text><text x="225" y="22">3</text><text x="262" y="22">4</text><text x="299" y="22">5</text><text x="336" y="22">6</text><text x="373" y="22">7</text><text x="410" y="22">8</text><text x="447" y="22">9</text><text x="484" y="22">10</text><text x="521" y="22">11</text><text x="558" y="22">12</text><text x="595" y="22">13</text></g>
+            <rect x="96" y="30" width="222" height="168" style="fill:var(--c-hl);fill-opacity:.10"/>
+            <text x="207" y="216" text-anchor="middle" font-size="12" class="muted">prologue</text>
+            <rect x="318" y="30" width="74" height="168" style="fill:var(--c-hl);fill-opacity:.22"/>
+            <text x="355" y="216" text-anchor="middle" font-size="12" class="muted">kernel</text>
+            <rect x="392" y="30" width="222" height="168" style="fill:var(--c-hl);fill-opacity:.10"/>
+            <text x="503" y="216" text-anchor="middle" font-size="12" class="muted">epilogue</text>
+            <rect x="281" y="28" width="37" height="172" style="fill:none;stroke:var(--ink-2);stroke-width:2"/>
+            <g class="grid"><line x1="96" y1="30" x2="614" y2="30"/><line x1="96" y1="51" x2="614" y2="51"/><line x1="96" y1="72" x2="614" y2="72"/><line x1="96" y1="93" x2="614" y2="93"/><line x1="96" y1="114" x2="614" y2="114"/><line x1="96" y1="135" x2="614" y2="135"/><line x1="96" y1="156" x2="614" y2="156"/><line x1="96" y1="177" x2="614" y2="177"/><line x1="96" y1="198" x2="614" y2="198"/></g>
+            <g font-size="12"><text x="8" y="45">반복 0</text><text x="8" y="66">반복 1</text><text x="8" y="87">반복 2</text><text x="8" y="108">반복 3</text><text x="8" y="129">반복 4</text><text x="8" y="150">반복 5</text><text x="8" y="171">반복 6</text><text x="8" y="192">반복 7</text></g>
+            <rect x="98" y="32" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="114" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L0</text>
+            <rect x="172" y="32" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="188" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M0</text>
+            <rect x="283" y="32" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="299" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A0</text>
+            <rect x="135" y="53" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="151" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L1</text>
+            <rect x="209" y="53" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="225" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M1</text>
+            <rect x="172" y="74" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="188" y="87" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L2</text>
+            <rect x="246" y="74" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="262" y="87" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M2</text>
+            <rect x="209" y="95" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="225" y="108" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L3</text>
+            <rect x="283" y="95" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="299" y="108" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M3</text>
+            <rect x="246" y="116" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="262" y="129" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L4</text>
+            <rect x="283" y="137" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="299" y="150" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L5</text>
+            <text x="8" y="242" font-size="13"><tspan font-weight="700">cycle 5</tspan> (prologue) · bundle {L5, M3, A0}</text>
+          </svg></div>
+        <div class="frame" data-caption="cycle 6 (kernel): 반복 0이 마지막 stage에 닿아 S0을 발행한다. bundle {L6, M4, A1, S0}에 네 반복의 연산이 하나씩 들어 있다. 이 bundle이 kernel이다.">
+          <svg viewBox="0 0 640 270" role="img" aria-label="상수 곱-덧셈 II=1 modulo 스케줄, cycle 6까지 발행된 연산">
+            <g font-size="12" class="mono muted" text-anchor="middle"><text x="114" y="22">0</text><text x="151" y="22">1</text><text x="188" y="22">2</text><text x="225" y="22">3</text><text x="262" y="22">4</text><text x="299" y="22">5</text><text x="336" y="22">6</text><text x="373" y="22">7</text><text x="410" y="22">8</text><text x="447" y="22">9</text><text x="484" y="22">10</text><text x="521" y="22">11</text><text x="558" y="22">12</text><text x="595" y="22">13</text></g>
+            <rect x="96" y="30" width="222" height="168" style="fill:var(--c-hl);fill-opacity:.10"/>
+            <text x="207" y="216" text-anchor="middle" font-size="12" class="muted">prologue</text>
+            <rect x="318" y="30" width="74" height="168" style="fill:var(--c-hl);fill-opacity:.22"/>
+            <text x="355" y="216" text-anchor="middle" font-size="12" class="muted">kernel</text>
+            <rect x="392" y="30" width="222" height="168" style="fill:var(--c-hl);fill-opacity:.10"/>
+            <text x="503" y="216" text-anchor="middle" font-size="12" class="muted">epilogue</text>
+            <rect x="318" y="28" width="37" height="172" style="fill:none;stroke:var(--ink-2);stroke-width:2"/>
+            <g class="grid"><line x1="96" y1="30" x2="614" y2="30"/><line x1="96" y1="51" x2="614" y2="51"/><line x1="96" y1="72" x2="614" y2="72"/><line x1="96" y1="93" x2="614" y2="93"/><line x1="96" y1="114" x2="614" y2="114"/><line x1="96" y1="135" x2="614" y2="135"/><line x1="96" y1="156" x2="614" y2="156"/><line x1="96" y1="177" x2="614" y2="177"/><line x1="96" y1="198" x2="614" y2="198"/></g>
+            <g font-size="12"><text x="8" y="45">반복 0</text><text x="8" y="66">반복 1</text><text x="8" y="87">반복 2</text><text x="8" y="108">반복 3</text><text x="8" y="129">반복 4</text><text x="8" y="150">반복 5</text><text x="8" y="171">반복 6</text><text x="8" y="192">반복 7</text></g>
+            <rect x="98" y="32" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="114" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L0</text>
+            <rect x="172" y="32" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="188" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M0</text>
+            <rect x="283" y="32" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="299" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A0</text>
+            <rect x="320" y="32" width="33" height="17" rx="3" fill="var(--c-st)"/><text x="336" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">S0</text>
+            <rect x="135" y="53" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="151" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L1</text>
+            <rect x="209" y="53" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="225" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M1</text>
+            <rect x="320" y="53" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="336" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A1</text>
+            <rect x="172" y="74" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="188" y="87" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L2</text>
+            <rect x="246" y="74" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="262" y="87" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M2</text>
+            <rect x="209" y="95" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="225" y="108" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L3</text>
+            <rect x="283" y="95" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="299" y="108" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M3</text>
+            <rect x="246" y="116" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="262" y="129" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L4</text>
+            <rect x="320" y="116" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="336" y="129" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M4</text>
+            <rect x="283" y="137" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="299" y="150" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L5</text>
+            <rect x="320" y="158" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="336" y="171" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L6</text>
+            <text x="8" y="242" font-size="13"><tspan font-weight="700">cycle 6</tspan> (kernel) · bundle {L6, M4, A1, S0}</text>
+          </svg></div>
+        <div class="frame" data-caption="cycle 7 (kernel): bundle {L7, M5, A2, S1}. 모양은 cycle 6과 같고 반복 번호만 하나씩 늘었다. N = 8이면 kernel은 N − SC + 1 = 2번 실행된다.">
+          <svg viewBox="0 0 640 270" role="img" aria-label="상수 곱-덧셈 II=1 modulo 스케줄, cycle 7까지 발행된 연산">
+            <g font-size="12" class="mono muted" text-anchor="middle"><text x="114" y="22">0</text><text x="151" y="22">1</text><text x="188" y="22">2</text><text x="225" y="22">3</text><text x="262" y="22">4</text><text x="299" y="22">5</text><text x="336" y="22">6</text><text x="373" y="22">7</text><text x="410" y="22">8</text><text x="447" y="22">9</text><text x="484" y="22">10</text><text x="521" y="22">11</text><text x="558" y="22">12</text><text x="595" y="22">13</text></g>
+            <rect x="96" y="30" width="222" height="168" style="fill:var(--c-hl);fill-opacity:.10"/>
+            <text x="207" y="216" text-anchor="middle" font-size="12" class="muted">prologue</text>
+            <rect x="318" y="30" width="74" height="168" style="fill:var(--c-hl);fill-opacity:.22"/>
+            <text x="355" y="216" text-anchor="middle" font-size="12" class="muted">kernel</text>
+            <rect x="392" y="30" width="222" height="168" style="fill:var(--c-hl);fill-opacity:.10"/>
+            <text x="503" y="216" text-anchor="middle" font-size="12" class="muted">epilogue</text>
+            <rect x="355" y="28" width="37" height="172" style="fill:none;stroke:var(--ink-2);stroke-width:2"/>
+            <g class="grid"><line x1="96" y1="30" x2="614" y2="30"/><line x1="96" y1="51" x2="614" y2="51"/><line x1="96" y1="72" x2="614" y2="72"/><line x1="96" y1="93" x2="614" y2="93"/><line x1="96" y1="114" x2="614" y2="114"/><line x1="96" y1="135" x2="614" y2="135"/><line x1="96" y1="156" x2="614" y2="156"/><line x1="96" y1="177" x2="614" y2="177"/><line x1="96" y1="198" x2="614" y2="198"/></g>
+            <g font-size="12"><text x="8" y="45">반복 0</text><text x="8" y="66">반복 1</text><text x="8" y="87">반복 2</text><text x="8" y="108">반복 3</text><text x="8" y="129">반복 4</text><text x="8" y="150">반복 5</text><text x="8" y="171">반복 6</text><text x="8" y="192">반복 7</text></g>
+            <rect x="98" y="32" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="114" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L0</text>
+            <rect x="172" y="32" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="188" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M0</text>
+            <rect x="283" y="32" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="299" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A0</text>
+            <rect x="320" y="32" width="33" height="17" rx="3" fill="var(--c-st)"/><text x="336" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">S0</text>
+            <rect x="135" y="53" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="151" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L1</text>
+            <rect x="209" y="53" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="225" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M1</text>
+            <rect x="320" y="53" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="336" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A1</text>
+            <rect x="357" y="53" width="33" height="17" rx="3" fill="var(--c-st)"/><text x="373" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">S1</text>
+            <rect x="172" y="74" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="188" y="87" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L2</text>
+            <rect x="246" y="74" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="262" y="87" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M2</text>
+            <rect x="357" y="74" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="373" y="87" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A2</text>
+            <rect x="209" y="95" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="225" y="108" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L3</text>
+            <rect x="283" y="95" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="299" y="108" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M3</text>
+            <rect x="246" y="116" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="262" y="129" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L4</text>
+            <rect x="320" y="116" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="336" y="129" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M4</text>
+            <rect x="283" y="137" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="299" y="150" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L5</text>
+            <rect x="357" y="137" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="373" y="150" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M5</text>
+            <rect x="320" y="158" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="336" y="171" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L6</text>
+            <rect x="357" y="179" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="373" y="192" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L7</text>
+            <text x="8" y="242" font-size="13"><tspan font-weight="700">cycle 7</tspan> (kernel) · bundle {L7, M5, A2, S1}</text>
+          </svg></div>
+        <div class="frame" data-caption="cycle 9 (epilogue): 새 반복이 더 시작되지 않는다. bundle {M7, A4, S3}. 앞 stage부터 하나씩 비어 간다.">
+          <svg viewBox="0 0 640 270" role="img" aria-label="상수 곱-덧셈 II=1 modulo 스케줄, cycle 9까지 발행된 연산">
+            <g font-size="12" class="mono muted" text-anchor="middle"><text x="114" y="22">0</text><text x="151" y="22">1</text><text x="188" y="22">2</text><text x="225" y="22">3</text><text x="262" y="22">4</text><text x="299" y="22">5</text><text x="336" y="22">6</text><text x="373" y="22">7</text><text x="410" y="22">8</text><text x="447" y="22">9</text><text x="484" y="22">10</text><text x="521" y="22">11</text><text x="558" y="22">12</text><text x="595" y="22">13</text></g>
+            <rect x="96" y="30" width="222" height="168" style="fill:var(--c-hl);fill-opacity:.10"/>
+            <text x="207" y="216" text-anchor="middle" font-size="12" class="muted">prologue</text>
+            <rect x="318" y="30" width="74" height="168" style="fill:var(--c-hl);fill-opacity:.22"/>
+            <text x="355" y="216" text-anchor="middle" font-size="12" class="muted">kernel</text>
+            <rect x="392" y="30" width="222" height="168" style="fill:var(--c-hl);fill-opacity:.10"/>
+            <text x="503" y="216" text-anchor="middle" font-size="12" class="muted">epilogue</text>
+            <rect x="429" y="28" width="37" height="172" style="fill:none;stroke:var(--ink-2);stroke-width:2"/>
+            <g class="grid"><line x1="96" y1="30" x2="614" y2="30"/><line x1="96" y1="51" x2="614" y2="51"/><line x1="96" y1="72" x2="614" y2="72"/><line x1="96" y1="93" x2="614" y2="93"/><line x1="96" y1="114" x2="614" y2="114"/><line x1="96" y1="135" x2="614" y2="135"/><line x1="96" y1="156" x2="614" y2="156"/><line x1="96" y1="177" x2="614" y2="177"/><line x1="96" y1="198" x2="614" y2="198"/></g>
+            <g font-size="12"><text x="8" y="45">반복 0</text><text x="8" y="66">반복 1</text><text x="8" y="87">반복 2</text><text x="8" y="108">반복 3</text><text x="8" y="129">반복 4</text><text x="8" y="150">반복 5</text><text x="8" y="171">반복 6</text><text x="8" y="192">반복 7</text></g>
+            <rect x="98" y="32" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="114" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L0</text>
+            <rect x="172" y="32" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="188" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M0</text>
+            <rect x="283" y="32" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="299" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A0</text>
+            <rect x="320" y="32" width="33" height="17" rx="3" fill="var(--c-st)"/><text x="336" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">S0</text>
+            <rect x="135" y="53" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="151" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L1</text>
+            <rect x="209" y="53" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="225" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M1</text>
+            <rect x="320" y="53" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="336" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A1</text>
+            <rect x="357" y="53" width="33" height="17" rx="3" fill="var(--c-st)"/><text x="373" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">S1</text>
+            <rect x="172" y="74" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="188" y="87" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L2</text>
+            <rect x="246" y="74" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="262" y="87" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M2</text>
+            <rect x="357" y="74" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="373" y="87" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A2</text>
+            <rect x="394" y="74" width="33" height="17" rx="3" fill="var(--c-st)"/><text x="410" y="87" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">S2</text>
+            <rect x="209" y="95" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="225" y="108" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L3</text>
+            <rect x="283" y="95" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="299" y="108" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M3</text>
+            <rect x="394" y="95" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="410" y="108" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A3</text>
+            <rect x="431" y="95" width="33" height="17" rx="3" fill="var(--c-st)"/><text x="447" y="108" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">S3</text>
+            <rect x="246" y="116" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="262" y="129" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L4</text>
+            <rect x="320" y="116" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="336" y="129" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M4</text>
+            <rect x="431" y="116" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="447" y="129" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A4</text>
+            <rect x="283" y="137" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="299" y="150" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L5</text>
+            <rect x="357" y="137" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="373" y="150" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M5</text>
+            <rect x="320" y="158" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="336" y="171" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L6</text>
+            <rect x="394" y="158" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="410" y="171" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M6</text>
+            <rect x="357" y="179" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="373" y="192" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L7</text>
+            <rect x="431" y="179" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="447" y="192" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M7</text>
+            <text x="8" y="242" font-size="13"><tspan font-weight="700">cycle 9</tspan> (epilogue) · bundle {M7, A4, S3}</text>
+          </svg></div>
+        <div class="frame" data-caption="cycle 13 (epilogue의 끝): S7이 발행되어 cycle 14에 끝난다. T(8) = (N − 1)·II + 7 = 14로, 5장의 펼친 list 스케줄과 같다.">
+          <svg viewBox="0 0 640 270" role="img" aria-label="상수 곱-덧셈 II=1 modulo 스케줄, cycle 13까지 발행된 연산">
+            <g font-size="12" class="mono muted" text-anchor="middle"><text x="114" y="22">0</text><text x="151" y="22">1</text><text x="188" y="22">2</text><text x="225" y="22">3</text><text x="262" y="22">4</text><text x="299" y="22">5</text><text x="336" y="22">6</text><text x="373" y="22">7</text><text x="410" y="22">8</text><text x="447" y="22">9</text><text x="484" y="22">10</text><text x="521" y="22">11</text><text x="558" y="22">12</text><text x="595" y="22">13</text></g>
+            <rect x="96" y="30" width="222" height="168" style="fill:var(--c-hl);fill-opacity:.10"/>
+            <text x="207" y="216" text-anchor="middle" font-size="12" class="muted">prologue</text>
+            <rect x="318" y="30" width="74" height="168" style="fill:var(--c-hl);fill-opacity:.22"/>
+            <text x="355" y="216" text-anchor="middle" font-size="12" class="muted">kernel</text>
+            <rect x="392" y="30" width="222" height="168" style="fill:var(--c-hl);fill-opacity:.10"/>
+            <text x="503" y="216" text-anchor="middle" font-size="12" class="muted">epilogue</text>
+            <rect x="577" y="28" width="37" height="172" style="fill:none;stroke:var(--ink-2);stroke-width:2"/>
+            <g class="grid"><line x1="96" y1="30" x2="614" y2="30"/><line x1="96" y1="51" x2="614" y2="51"/><line x1="96" y1="72" x2="614" y2="72"/><line x1="96" y1="93" x2="614" y2="93"/><line x1="96" y1="114" x2="614" y2="114"/><line x1="96" y1="135" x2="614" y2="135"/><line x1="96" y1="156" x2="614" y2="156"/><line x1="96" y1="177" x2="614" y2="177"/><line x1="96" y1="198" x2="614" y2="198"/></g>
+            <g font-size="12"><text x="8" y="45">반복 0</text><text x="8" y="66">반복 1</text><text x="8" y="87">반복 2</text><text x="8" y="108">반복 3</text><text x="8" y="129">반복 4</text><text x="8" y="150">반복 5</text><text x="8" y="171">반복 6</text><text x="8" y="192">반복 7</text></g>
+            <rect x="98" y="32" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="114" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L0</text>
+            <rect x="172" y="32" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="188" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M0</text>
+            <rect x="283" y="32" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="299" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A0</text>
+            <rect x="320" y="32" width="33" height="17" rx="3" fill="var(--c-st)"/><text x="336" y="45" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">S0</text>
+            <rect x="135" y="53" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="151" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L1</text>
+            <rect x="209" y="53" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="225" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M1</text>
+            <rect x="320" y="53" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="336" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A1</text>
+            <rect x="357" y="53" width="33" height="17" rx="3" fill="var(--c-st)"/><text x="373" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">S1</text>
+            <rect x="172" y="74" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="188" y="87" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L2</text>
+            <rect x="246" y="74" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="262" y="87" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M2</text>
+            <rect x="357" y="74" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="373" y="87" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A2</text>
+            <rect x="394" y="74" width="33" height="17" rx="3" fill="var(--c-st)"/><text x="410" y="87" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">S2</text>
+            <rect x="209" y="95" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="225" y="108" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L3</text>
+            <rect x="283" y="95" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="299" y="108" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M3</text>
+            <rect x="394" y="95" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="410" y="108" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A3</text>
+            <rect x="431" y="95" width="33" height="17" rx="3" fill="var(--c-st)"/><text x="447" y="108" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">S3</text>
+            <rect x="246" y="116" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="262" y="129" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L4</text>
+            <rect x="320" y="116" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="336" y="129" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M4</text>
+            <rect x="431" y="116" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="447" y="129" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A4</text>
+            <rect x="468" y="116" width="33" height="17" rx="3" fill="var(--c-st)"/><text x="484" y="129" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">S4</text>
+            <rect x="283" y="137" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="299" y="150" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L5</text>
+            <rect x="357" y="137" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="373" y="150" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M5</text>
+            <rect x="468" y="137" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="484" y="150" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A5</text>
+            <rect x="505" y="137" width="33" height="17" rx="3" fill="var(--c-st)"/><text x="521" y="150" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">S5</text>
+            <rect x="320" y="158" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="336" y="171" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L6</text>
+            <rect x="394" y="158" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="410" y="171" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M6</text>
+            <rect x="505" y="158" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="521" y="171" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A6</text>
+            <rect x="542" y="158" width="33" height="17" rx="3" fill="var(--c-st)"/><text x="558" y="171" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">S6</text>
+            <rect x="357" y="179" width="33" height="17" rx="3" fill="var(--c-ld)"/><text x="373" y="192" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">L7</text>
+            <rect x="431" y="179" width="33" height="17" rx="3" fill="var(--c-mul)"/><text x="447" y="192" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">M7</text>
+            <rect x="542" y="179" width="33" height="17" rx="3" fill="var(--c-add)"/><text x="558" y="192" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">A7</text>
+            <rect x="579" y="179" width="33" height="17" rx="3" fill="var(--c-st)"/><text x="595" y="192" text-anchor="middle" font-size="12" font-weight="700" style="fill:#fff">S7</text>
+            <text x="8" y="242" font-size="13"><tspan font-weight="700">cycle 13</tspan> (epilogue) · bundle {S7}</text>
+          </svg></div>
+        <figcaption id="passage-swp--199135d22baa1ea4" data-passage="swp">그림 6.1 예제 루프 8번을 II = 1, s = {L: 0, M: 2, A: 5, S: 6}으로 겹친 실행. 가로는 cycle, 세로는 반복이고, 테두리 친 열이 지금 cycle이다. 같은 열의 연산들이 한 bundle이다. 가운데 짙은 띠가 kernel, 앞뒤가 prologue와 epilogue다.</figcaption>
+      </figure>
+      <p id="passage-swp--fd8d90c6b6afdf80" data-passage="swp">그림의 반복들은 모두 같은 모양 {L: 0, M: 2, A: 5, S: 6}을 1 cycle씩 밀어 놓은 것이다. 그 모양과 간격만 알면 32개 연산의 시간표 전체를 다시 만들 수 있고, 펼친 list 스케줄과 같은 14 cycle에 끝난다.</p>
+
+
+      <h2 data-passage="definition" id="definition"><span class="sec">6.2</span>modulo 스케줄과 그 합법성</h2>
+      <p id="passage-definition--5de1fbf2184db612" data-passage="definition">반복을 일정한 간격으로 시작하면 다른 반복의 연산이 같은 cycle에 만난다. x와 y가 포트 하나짜리 같은 bank를 쓰고 load가 cycle 0, 2, 4, 6에 발행된다고 하자. 반복 0의 store를 cycle 6에 두면 반복 3의 load와 충돌한다. store를 7로 옮기면 load는 짝수 cycle, store는 홀수 cycle에 발행된다.</p>
+      <p id="passage-definition--4755f93258105ed8" data-passage="definition">아래 표는 store를 7에 둔 시간표다. 첫 반복의 시각 s = {L: 0, M: 2, A: 5, S: 7}에 시작 간격 II = 2를 더할 때마다 한 줄씩 내려간다.</p>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th>반복</th><th class="num">L</th><th class="num">M</th><th class="num">A</th><th class="num">S</th></tr></thead>
+        <tbody><tr><td data-passage="definition">0</td><td data-passage="definition" class="num">0</td><td data-passage="definition" class="num">2</td><td id="passage-definition--ef2d127de37b942b" data-passage="definition" class="num">5</td><td data-passage="definition" class="num">7</td></tr><tr><td data-passage="definition">1</td><td data-passage="definition" class="num">2</td><td data-passage="definition" class="num">4</td><td data-passage="definition" class="num">7</td><td data-passage="definition" class="num">9</td></tr><tr><td data-passage="definition">2</td><td data-passage="definition" class="num">4</td><td id="passage-definition--e7f6c011776e8db7" data-passage="definition" class="num">6</td><td data-passage="definition" class="num">9</td><td id="passage-definition--4fc82b26aecb47d2" data-passage="definition" class="num">11</td></tr></tbody>
+      </table></div>
+      <p id="passage-definition--cb72b6fb81976e6f" data-passage="definition">반복 k의 시각은 첫 반복의 시각에 2k를 더한 값이다. 이 규칙을 일반화한 것이 modulo 스케줄이다.</p>
+      <div id="passage-definition--54576daa30e86b41" data-passage="definition" class="def"><span class="head">정의 6.2 (modulo 스케줄, 시작 간격, stage)</span>
+        <p id="passage-definition--792afb49d122a428" data-passage="definition">루프 본체의 연산 집합 V에 대한 modulo 스케줄은 함수 s : V → ℕ₀와 양의 정수 II의 쌍이며, 반복 k(k = 0, 1, …, N − 1)의 연산 v를 cycle σ(v, k) = s(v) + k·II에 발행한다. II를 시작 간격(initiation interval)이라 한다.</p>
+        <p id="passage-definition--e14eebb3259f40aa" data-passage="definition">발행 시각 s(v)를 II로 나눌 때의 몫 ⌊s(v)/II⌋를 v의 <strong>소프트웨어 stage</strong>, s(v) mod II를 <strong>나머지(residue)</strong>라 한다. stage 수 SC는 가장 큰 stage에 1을 더한 값이다. ℕ₀는 0 이상의 정수 집합이다.</p>
+      </div>
+      <p id="passage-definition--f53997dd05f87f8a" data-passage="definition">II = 2일 때 S의 발행 시각 7은 3 × 2 + 1이다. 몫 3은 S가 반복의 넷째 stage에서 발행된다는 뜻이고, 나머지 1은 그 stage의 둘째 cycle이자 홀수 residue라는 뜻이다. stage는 발행 위치를 가리킨다. 연산의 결과와 자원 점유는 그 stage 뒤까지 이어질 수 있다.</p>
+      <p id="passage-definition--4918db74ddf53bae" data-passage="definition">반복이 II cycle마다 시작되므로 정상 상태의 처리량은 1/II 반복/cycle이다. 그림 6.1처럼 II = 1이면 stage는 L 0, M 2, A 5, S 6이고 SC = 7이다. 연산이 없는 stage 1, 3, 4도 결과를 기다리는 시간으로 남는다.</p>
+      <p id="passage-definition--c6e87bf8d307c2b5" data-passage="definition">bank 예제는 짝수와 홀수의 자원 사용량만 세어도 반복 사이의 충돌을 찾을 수 있었다. II가 주어지면 자원 예약을 같은 residue끼리 모아 이 검사를 일반화한다. 의존은 반복 거리 d(u, v)를 반영해 별도로 확인한다(4장).</p>
+      <div id="passage-definition--66c97d2cedee9874" data-passage="definition" class="def"><span class="head">정의 6.3 (modulo 예약표, modulo reservation table)</span>
+        <p id="passage-definition--f5434604f1402719" data-passage="definition">modulo 스케줄 (s, II)의 modulo 예약표는 자원 r과 residue q ∈ {0, …, II − 1}마다</p>
+        <div id="passage-definition--a39deb775474ce1d" data-passage="definition" class="math">MRT(r, q) = Σ<sub>v ∈ V</sub> Σ<sub>j : (s(v) + j) mod II = q</sub> ρ<sub>v</sub>(r, j)</div>
+        <p id="passage-definition--b2945a0ecce02cf9" data-passage="definition">로 정한 표다. 여기서 j는 발행 후의 상대 시각(offset)이다. 반복 번호 k와 구별한다. 각 연산의 자원 사용을 절대 시각 s(v) + j에 놓고, 그 시각을 II로 나눈 residue q에 더한다. 자원을 여러 cycle 쓰면 그 사용을 빠짐없이 더한다.</p>
+      </div>
+      <div id="passage-definition--c54fad075629cb5e" data-passage="definition" class="prop"><span class="head">성질 6.1 (modulo 합법성)</span>
+        <p id="passage-definition--d5c96764195c0632" data-passage="definition">modulo 스케줄 (s, II)가 모든 반복 수 N ≥ 1에 대해 합법인 것은 다음 두 조건이 성립하는 것과 동치다.</p>
+        <div id="passage-definition--d640ea303c710c38" data-passage="definition" class="math">(D<sub>II</sub>) 모든 (u, v) ∈ E에 대해   s(v) − s(u) ≥ ℓ(u, v) − d(u, v)·II
+(R<sub>II</sub>) 모든 자원 r과 residue q에 대해   MRT(r, q) ≤ c(r)</div>
+        <details class="impl"><summary>증명</summary>
+        <p id="passage-definition--32b2e6b137571299" data-passage="definition" class="proof">N번 반복한 실행의 합법성은 정의 2.8의 두 조건 (D)와 (R)로 판정한다. (D) edge (u, v)는 반복 k의 u와 반복 k + d의 v 사이에 σ(v, k + d) ≥ σ(u, k) + ℓ(u, v)를 요구한다(정의 4.9). 대입하면 s(v) + (k + d)·II ≥ s(u) + k·II + ℓ(u, v)이고, k가 양변에서 지워져 (D<sub>II</sub>)가 된다. 조건이 k와 무관하므로 모든 반복에서 성립하거나 모두에서 깨진다. 깨지는 경우 N &gt; d(u, v)인 실행에서는 반복 0의 u와 반복 d(u, v)의 v가 모두 실행되어 (D)를 어긴다.</p>
+      <p id="passage-definition--916028a438e5f94d" data-passage="definition">(R) cycle t에 자원 r을 쓰는 것은 s(v) + k·II + j = t, ρ<sub>v</sub>(r, j) &gt; 0인 쌍 (v, k)다. 연산 v와 offset j를 고정하면 이런 반복 k는 많아야 하나이고, 있으면 s(v) + j ≡ t (mod II)다. 그러므로 cycle t의 사용량은 MRT(r, t mod II)의 항들 가운데 일부의 합이고, (R<sub>II</sub>)가 성립하면 모든 N, 모든 t에서 (R)이 성립한다.</p>
+      <p id="passage-definition--5973934066476eb8" data-passage="definition">반대로 어떤 MRT(r, q)가 c(r)를 넘는다고 하자. m을 모든 s(v) + j보다 큰 정수로 잡고 t = q + m·II, N &gt; m이라 하면, s(v) + j ≡ q인 모든 항에 대해 k = (t − s(v) − j)/II는 0 이상 N 미만이므로 cycle t의 사용량은 MRT(r, q) 전체이고 (R)이 깨진다.</p>
+        </details>
+      </div>
+      <p id="passage-definition--d5f4cb040ab127ee" data-passage="definition">MRT는 충분히 많은 반복이 실행될 때 만날 수 있는 예약을 모두 모은다. 절 첫머리에서 S<sub>0</sub>를 cycle 6에 두면 MRT는 충돌을 보고한다. 실제 시간표에서 그때 L<sub>3</sub>와 부딪히려면 반복이 적어도 네 개 있어야 한다. (R<sub>II</sub>)를 만족하면 짧은 반복에서도 자원 용량을 지킨다.</p>
+      <p id="passage-definition--0927c42e20686aef" data-passage="definition">(D<sub>II</sub>)의 오른쪽은 ℓ − d·II다. d &gt; 0이면 반복을 드물게 시작할수록 의존을 지키기 쉬워진다. Aho 외는 반복 사이의 의존이 있는 루프를 do-across 루프라 부른다<cite data-ref="aho2006" data-loc="10.5.4절"></cite>.</p>
+      <div id="passage-definition--b6d41f75dc891584" data-passage="definition" class="example"><span class="head">예제 6.2 (같은 bank의 MRT)</span>
+        <p id="passage-definition--fcb483bd93c6a969" data-passage="definition">x와 y가 포트 하나짜리 같은 bank에 있으면 load와 store가 bank0을 함께 쓴다. II = 2, s = {L: 0, M: 2, A: 5, S: 7}을 보자. L과 M은 residue 0, A와 S는 residue 1이다. 아래 표는 자원마다 한 줄을 두고 residue별 사용량을 적는다.</p>
+        <div class="tbl-wrap"><table><thead><tr><th>자원</th><th>residue 0</th><th>residue 1</th><th class="num">cycle당 용량</th></tr></thead><tbody>
+          <tr><td id="passage-definition--4a502846d070e208" data-passage="definition">issue</td><td id="passage-definition--75b977be79141bee" data-passage="definition">L, M: 2</td><td id="passage-definition--8ba9474e7170795a" data-passage="definition">A, S: 2</td><td data-passage="definition" class="num">4</td></tr>
+          <tr><td id="passage-definition--f029ef0e4f2f722b" data-passage="definition">bank0</td><td id="passage-definition--457a53532ad3e687" data-passage="definition">L: 1</td><td id="passage-definition--663be38ecdb62c03" data-passage="definition">S: 1</td><td data-passage="definition" class="num">1</td></tr>
+          <tr><td id="passage-definition--b5d4818ecdf8c24e" data-passage="definition">실행 유닛</td><td id="passage-definition--647977e043bf20f8" data-passage="definition">LD, MUL 각각 1</td><td id="passage-definition--b72d20d07a9b8e46" data-passage="definition">ADD, ST 각각 1</td><td id="passage-definition--50bdd040e645892b" data-passage="definition" class="num">각각 1</td></tr>
+        </tbody></table></div>
+        <p id="passage-definition--ad1391c4d11e1b0b" data-passage="definition">표에서는 bank0의 두 residue에 사용량이 하나씩 들어간다. 절 처음의 충돌을 이 표로 보면, S를 6에 둘 때 L과 S의 사용량이 모두 residue 0에 들어간다. MRT(bank0, 0) = 2가 용량 1을 넘으므로 (R<sub>II</sub>)가 깨진다.</p>
+      </div>
+      <div id="passage-definition--5ac07de9750e5af7" data-passage="definition" class="example"><span class="head">예제 6.3 (자기 자신과의 충돌)</span>
+        <p id="passage-definition--6b60aa2354a0d0ca" data-passage="definition">곱셈이 MUL을 3 cycle 점유하는 기계에서 s(M) = 2, II = 2로 두면 M은 MUL을 cycle 2, 3, 4에 쓰고, residue로는 0, 1, 0이다. residue 0에 같은 M이 두 번 접혀 MRT(MUL, 0) = 2가 된다. 시간으로 말하면 반복 k + 1의 M이 cycle 4에 발행될 때 반복 k의 M이 아직 MUL을 쓰고 있다. II = 3이면 residue가 2, 0, 1로 하나씩이라 합법이다. 연산마다 "쓰는 자원의 집합"만 기록하는 검사는 이 충돌을 놓친다. 정의 6.3처럼 예약표의 모든 offset을 접어야 한다.</p>
+      </div>
+      <div id="passage-definition--c82a05f4212a3605" data-passage="definition" class="practice"><span class="head">연습 문제 6.1</span>
+        <p id="passage-definition--d81649e4fcb22e2c" data-passage="definition">예제 루프를 II = 2, s = {L: 0, M: 2, A: 5, S: 6}으로 둔다(bank 분리). 각 연산의 stage와 SC, MRT의 issue 줄을 구하라.</p>
+      </div>
+
+
+      <h2 data-passage="bounds" id="bounds"><span class="sec">6.3</span>시작 간격의 하한</h2>
+      <p id="passage-bounds--a9ab8a0733cd539d" data-passage="bounds">같은 bank에 반복마다 load와 store가 한 번씩 온다. bank가 cycle당 한 번만 처리하므로 II는 적어도 2다. 이런 <strong>자원 하한(ResMII, resource minimum initiation interval)</strong>은 자원별 수요와 용량에서 구한다.</p>
+      <p id="passage-bounds--f37feef269755611" data-passage="bounds">앞 반복의 곱셈 결과를 다음 반복의 곱셈이 읽고 지연이 3이라면, MUL이 매 cycle 새 연산을 받을 수 있어도 II는 적어도 3이다. 이런 <strong>반복 의존 하한(RecMII, recurrence minimum initiation interval)</strong>은 의존성 그래프의 순환에서 구한다.</p>
+      <div id="passage-bounds--66ca97547622f1bc" data-passage="bounds" class="prop"><span class="head">정리 6.1 (자원 하한, ResMII)</span>
+        <p id="passage-bounds--11adf8a12be7a322" data-passage="bounds">반복 하나가 자원 r을 쓰는 총량을 D(r) = Σ<sub>v</sub> Σ<sub>j</sub> ρ<sub>v</sub>(r, j)라 하자. 모든 합법 modulo 스케줄은 II ≥ ResMII = max<sub>r : c(r)&gt;0</sub> ⌈D(r) / c(r)⌉를 만족한다. 용량 0인 자원에 수요가 있으면 스케줄할 수 없다.</p>
+        <p id="passage-bounds--3f0c21be1ece9f41" data-passage="bounds" class="proof">자원 r의 칸 MRT(r, q)를 모든 q에 대해 더하면, 정의 6.3에서 모든 (v, j) 항이 정확히 한 칸에 들어가므로 Σ<sub>q</sub> MRT(r, q) = D(r)다. (R<sub>II</sub>)에 따라 각 칸이 c(r) 이하이므로 D(r) ≤ II·c(r)이고, II가 정수이므로 올림한다.</p>
+      </div>
+      <p id="passage-bounds--b326bce8a8da5fab" data-passage="bounds">issue slot도 자원이므로 반복당 연산 수를 issue width로 나눈 값도 ResMII에 들어간다. 정리 6.1은 성질 2.2의 자원 하한을 반복 하나에 대해 다시 쓴 것이다. 의존 쪽 하한은 4장에서 이미 유도했다(성질 4.6 뒤의 논의). 여기서는 정리로 적고, 그것이 의존만 볼 때 정확한 값이라는 것까지 보인다.</p>
+      <div id="passage-bounds--cd84bf33100b38c1" data-passage="bounds" class="prop"><span class="head">정리 6.2 (반복 사이 의존의 하한, RecMII)</span>
+        <p id="passage-bounds--dcf108a31eb11379" data-passage="bounds">의존성 그래프의 순환(directed cycle) C에 대해 지연의 합을 L(C) = Σ<sub>(u, v) ∈ C</sub> ℓ(u, v), 거리의 합을 D(C) = Σ<sub>(u, v) ∈ C</sub> d(u, v)라 하자. D(C) &gt; 0인 모든 순환에 대해 합법 modulo 스케줄은 II ≥ ⌈L(C) / D(C)⌉를 만족한다. D(C) = 0이고 L(C) &gt; 0인 순환이 있으면 어떤 II로도 스케줄할 수 없다. RecMII = max<sub>C : D(C) &gt; 0</sub> ⌈L(C) / D(C)⌉로 정한다(D(C) &gt; 0인 순환이 없으면 0).</p>
+        <p id="passage-bounds--7ebf13dbd785a3ff" data-passage="bounds" class="proof">C의 edge마다 (D<sub>II</sub>)를 쓰고 모두 더한다. 왼쪽의 s(v) − s(u)는 순환을 한 바퀴 돌면 서로 지워져 0이 되므로 0 ≥ L(C) − II·D(C)다. D(C) &gt; 0이면 II ≥ L(C)/D(C)이고 II가 정수이므로 올림한다. D(C) = 0이면 0 ≥ L(C)가 되어 L(C) &gt; 0과 모순이다(성질 4.6).</p>
+      </div>
+      <div id="passage-bounds--59a8935fade65bd4" data-passage="bounds" class="prop"><span class="head">성질 6.2 (의존만 볼 때 RecMII는 정확하다)</span>
+        <p id="passage-bounds--5e5f4a8b69b68e1b" data-passage="bounds">D(C) = 0이고 L(C) &gt; 0인 순환이 없다고 하자. 자원을 무시하면, 양의 정수 II에 대해 (D<sub>II</sub>)를 만족하는 s가 있는 것과 II ≥ RecMII인 것은 동치다.</p>
+        <details class="impl"><summary>증명</summary>
+        <p id="passage-bounds--4cfcb81000e57ff4" data-passage="bounds" class="proof">(D<sub>II</sub>)는 s(v) − s(u) ≥ w(u, v), w = ℓ − d·II 꼴의 차분 제약이다. 차분 제약은 가중치 w의 그래프에 양의 순환이 없을 때, 그리고 그때만 해를 가진다. 양의 순환이 없으면 가상의 시작점에서 각 node까지의 가장 긴 경로가 정의되어 s로 쓸 수 있고, 양의 순환이 있으면 그 순환을 따라 더한 부등식이 모순이기 때문이다. 순환 C의 가중치는 L(C) − II·D(C)이고, 이것이 0 이하인 것은 D(C) &gt; 0일 때 II ≥ L(C)/D(C)와 같다. 모든 순환에 대해 이 조건이 성립하는 가장 작은 정수가 RecMII다. 음이 아닌 s는 모든 값에 같은 수를 더해 얻는다.</p>
+        </details>
+      </div>
+      <details class="impl"><summary>선택 읽기: RecMII를 차분 제약으로 계산하기</summary>
+      <p id="passage-bounds--6b8f87e221fcb984" data-passage="bounds">차분 제약은 두 변수의 차이가 정해진 하한 이상이어야 한다는 부등식이다. 성질 6.2를 쓰면 순환을 하나씩 찾지 않고도 RecMII를 구할 수 있다. II를 1부터 하나씩 올리며 Bellman–Ford 방법으로 양의 순환이 있는지 본다. 모든 s(v)를 0으로 두고, 모든 edge (u, v)에 대해 s(v)를 max(s(v), s(u) + ℓ(u, v) − d(u, v)·II)로 바꾸는 일(완화)을 |V|번 되풀이한다. 그 뒤 한 번 더 완화해도 값이 바뀌지 않으면 양의 순환이 없고, 바뀌면 다음 II로 넘어간다. 처음으로 양의 순환이 없는 II가 max(1, RecMII)다. 검사 한 번에는 s(v) 값 |V|개를 0으로 두고 모든 edge를 |V| + 1번 완화하므로 O(|V| + |V|·|E|)가 든다. D(C) = 0이고 L(C) &gt; 0인 순환이 없으면 이 검사를 max(1, RecMII)번 한다. 작은 그래프에는 충분하지만 큰 그래프를 위한 효율적인 알고리즘은 아니다.</p>
+            </details>
+      <p id="passage-bounds--b8d09707aeb00c66" data-passage="bounds">II를 비교할 때는 다음 세 값을 구분한다.</p>
+      <ul>
+        <li id="passage-bounds--48a75c9420bf2986" data-passage="bounds"><strong>하한 MII</strong>(minimum initiation interval)는 max(ResMII, RecMII)다. 양의 정수 II는 max(1, MII)부터 탐색한다.</li>
+        <li id="passage-bounds--74f7b9d5615f5e26" data-passage="bounds"><strong>가능한 최소 II</strong>는 자원과 의존을 함께 만족하는 시간표가 존재하는 가장 작은 II다.</li>
+        <li id="passage-bounds--a24b1da4660e9ea6" data-passage="bounds"><strong>찾은 II</strong>는 스케줄러가 만든 시간표의 II다. 탐색 한도에 따라 가능한 최소 II보다 클 수 있다.</li>
+      </ul>
+      <p id="passage-bounds--d965170dc87ab951" data-passage="bounds">MII ≤ 가능한 최소 II ≤ 찾은 II이므로, 찾은 II가 MII와 같으면 그 값이 가능한 최소 II다. 표 6.1의 다섯 예는 모두 찾은 II가 MII에 닿았다.</p>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 6.1 루프별 하한과 찾은 II (modulo 위젯으로 재현). 루프마다 II를 정하는 제약이 다르고, 찾은 II는 모두 두 하한 가운데 큰 값과 같다.</caption>
+        <thead><tr><th>루프</th><th>하한을 정하는 제약</th><th class="num">ResMII</th><th class="num">RecMII</th><th class="num">찾은 II</th><th>s(v)</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-bounds--f159b8030d0aa204" data-passage="bounds">상수 곱-덧셈(예제 루프)</td><td id="passage-bounds--8c321a39c4f52663" data-passage="bounds">모든 자원 1/1, issue 4/4</td><td data-passage="bounds" class="num">1</td><td data-passage="bounds" class="num">0</td><td data-passage="bounds" class="num">1</td><td data-passage="bounds">L 0, M 2, A 5, S 6</td></tr>
+          <tr><td id="passage-bounds--b54fc43a3f51bb81" data-passage="bounds">상수 곱-덧셈, x·y 같은 bank</td><td id="passage-bounds--2193747e0afd1fc6" data-passage="bounds">bank0 2/1</td><td data-passage="bounds" class="num">2</td><td data-passage="bounds" class="num">0</td><td data-passage="bounds" class="num">2</td><td id="passage-bounds--8a86b64306a8d89c" data-passage="bounds">L 0, M 2, A 5, S 7</td></tr>
+          <tr><td id="passage-bounds--474065d1ce26da46" data-passage="bounds">상수 곱-덧셈, MUL 점유 3</td><td id="passage-bounds--c27ecf1cda914a31" data-passage="bounds">MUL 3/1</td><td data-passage="bounds" class="num">3</td><td data-passage="bounds" class="num">0</td><td data-passage="bounds" class="num">3</td><td data-passage="bounds">L 0, M 2, A 5, S 6</td></tr>
+          <tr><td id="passage-bounds--4dc4116c41cbc044" data-passage="bounds">recurrence (R → R ⟨3, 1⟩)</td><td id="passage-bounds--c6693d7c9c9b85ed" data-passage="bounds">순환 R → R: L(C) = 3, D(C) = 1</td><td data-passage="bounds" class="num">1</td><td data-passage="bounds" class="num">3</td><td data-passage="bounds" class="num">3</td><td id="passage-bounds--7403e40acfa79f07" data-passage="bounds">R 0</td></tr>
+          <tr><td id="passage-bounds--09727cafb9b95f0a" data-passage="bounds">dot (s += x·y)</td><td id="passage-bounds--8a224a7959b328f1" data-passage="bounds">LD 2/1 (load 둘)</td><td data-passage="bounds" class="num">2</td><td data-passage="bounds" class="num">1</td><td data-passage="bounds" class="num">2</td><td id="passage-bounds--fe4d93df9b46a4a8" data-passage="bounds">Lx 0, Ly 1, M 3, A 6</td></tr>
+        </tbody>
+      </table></div>
+      <p id="passage-bounds--7d3a9b3703b4b4f7" data-passage="bounds">표의 recurrence 루프는 곱셈 R 하나가 자기 결과를 다음 반복에서 읽는 루프다. MUL은 매 cycle 새 곱셈을 받을 수 있는데도 같은 값을 갱신하는 사슬은 3 cycle마다 한 번만 나아간다. 자원과 의존이 결합하면 그 두 하한보다 더 큰 II가 필요할 수도 있다.</p>
+      <div data-passage="bounds" class="example" id="example-mii-gap"><span class="head">예제 6.4 (MII가 달성되지 않는 루프)</span>
+        <p id="passage-bounds--553d932d12d099d7" data-passage="bounds">이 예제에서는 덧셈의 지연을 2, ADD 점유를 1 cycle로 둔다. 덧셈 a, b가 ADD 하나를 쓰고, b가 a의 결과를 지연 2 뒤에 읽으며(a → b ⟨2, 0⟩), 다음 반복의 a가 b가 읽던 레지스터를 덮어쓴다고 하자(b → a ⟨0, 1⟩, LEQ 모델의 반의존, 표 4.1). ResMII는 덧셈 둘이 ADD 하나를 쓰므로 2이고, RecMII는 ⌈(2 + 0)/1⌉ = 2다.</p>
+        <p id="passage-bounds--ffb8bfd6b5b58830" data-passage="bounds">II = 2에서 (D<sub>II</sub>)는 s(b) − s(a) ≥ 2와 s(a) − s(b) ≥ 0 − 2를 요구하므로 s(b) = s(a) + 2다. 두 연산의 residue가 같아져 MRT(ADD, ·)가 2가 되므로 II = 2는 불가능하다.</p>
+        <p id="passage-bounds--8af17680fa76c1c9" data-passage="bounds">II = 3이면 s(b) − s(a) ∈ {2, 3}이고 s = {a: 0, b: 2}가 합법이다. 따라서 MII는 2이고 가능한 최소 II는 3이다. 두 하한을 따로 계산할 때는 의존이 두 덧셈을 같은 residue에 놓도록 강제한다는 정보가 빠진다. 5장의 성질 5.5(나)가 직선 코드에서 보인 것과 같은 현상이다.</p>
+      </div>
+      <div class="widget" data-widget="modulo" data-kernel="axpy-shared" data-iters="8"></div>
+      <div id="passage-bounds--e079bb35fbc12fbc" data-passage="bounds" class="practice"><span class="head">실습 6.1</span>
+        <p id="passage-bounds--6e3dc736b0f646c6" data-passage="bounds">위 위젯은 x·y가 같은 bank인 루프를 연다. ResMII 표에서 bank0의 값이 2인지, MRT의 bank0 줄에서 L과 S가 서로 다른 residue에 있는지 보라(예제 6.2). 위젯의 <strong>kernel</strong> 목록에서 루프를 "상수 곱-덧셈 (MUL 점유 3)", "recurrence", "dot (s += x·y)"로 바꾸어 표 6.1의 나머지 항목을 재현하고, MUL 점유 3에서 MRT의 MUL 줄 세 칸이 모두 M 하나로 차는 모습을 예제 6.3과 맞추어 보라.</p>
+      </div>
+      <div id="passage-bounds--6edd94d99db0063e" data-passage="bounds" class="practice"><span class="head">연습 문제 6.2</span>
+        <p id="passage-bounds--f288bd18e6a4b0cc" data-passage="bounds">edge가 a → b ⟨2, 0⟩, b → c ⟨3, 0⟩, c → a ⟨1, 2⟩, b → b ⟨3, 1⟩인 루프의 RecMII를 구하라.</p>
+      </div>
+
+
+      <h2 data-passage="ims" id="ims"><span class="sec">6.4</span>배치 알고리즘: 반복 modulo 스케줄링</h2>
+      <p id="passage-ims--c9406a837262c6c5" data-passage="ims">덧셈 X와 A가 ADD 하나를 나눠 쓰는 루프를 II = 3에서 배치한다고 하자. X가 residue 0을 먼저 차지하면, 의존 때문에 같은 residue에 놓여야 하는 A가 들어갈 수 없다. II를 늘리는 대신 이미 놓은 연산의 자리를 바꾸어 같은 간격을 지킬 수 있다. 예제 6.5에서 먼저 무엇이 A의 위치를 고정하는지 확인한다.</p>
+      <div id="passage-ims--d6213a05005e9047" data-passage="ims" class="example"><span class="head">예제 6.5 (배치 순서 때문에 II를 잃는 경우)</span>
+        <p id="passage-ims--4defa66db1369385" data-passage="ims">본체가 덧셈 X, 곱셈 M, 덧셈 A로 되어 있다. X는 다른 연산과 의존이 없다(주소 증가 같은 일). A는 M의 결과를 읽고(M → A ⟨3, 0⟩), 다음 반복의 M이 A가 읽던 레지스터를 덮어쓴다(A → M ⟨0, 1⟩). ResMII는 덧셈 둘 때문에 2, RecMII는 ⌈3/1⌉ = 3이므로 MII = 3이다.</p>
+        <p id="passage-ims--86db6f0158135e4d" data-passage="ims">II = 3에서 높이 순서 M(4), X(1), A(1)로 배치한다. M과 X를 cycle 0에 놓으면 A는 M의 결과를 읽을 수 있는 cycle 3 이후여야 한다. 다음 반복의 M도 cycle 3이므로 A는 3보다 늦을 수 없다.</p>
+        <p id="passage-ims--0e0371b411526534" data-passage="ims">A가 들어갈 유일한 cycle은 3이다. residue 0의 ADD는 이미 X가 예약했으므로, 한 번 놓은 연산을 그대로 두는 방법은 II를 4로 올린다.</p>
+        <p id="passage-ims--c4ec411be56a1ced" data-passage="ims">X를 1로 옮기면 {X: 1, M: 0, A: 3}이 II = 3에서 합법이다. 위 높이는 거리 0인 edge만 써서 구했으며, II = 3의 h<sub>II</sub>로 계산해도 값은 같다(정의 4.6, 알고리즘 6.1).</p>
+      </div>
+      <p id="passage-ims--5c3efe529180ced3" data-passage="ims">Rau의 <strong>반복 modulo 스케줄링(Iterative Modulo Scheduling, IMS)</strong>은 이미 놓은 연산을 빼서 다시 배치한다. 연산을 빼는 동작을 <strong>축출</strong>이라 한다. 예제 6.5에서는 X를 옮길 수도 있지만, 아래 계산에서는 M을 옮겨 II = 3을 유지한다<cite data-ref="rau1994" data-loc="§3 (MICRO-27 판)"></cite>.</p>
+      <div id="passage-ims--6a85f5e640018846" data-passage="ims" class="example"><span class="head">예제 6.6 (예제 6.5를 IMS로)</span>
+        <p id="passage-ims--bc5ab552070333d0" data-passage="ims">II = 3에서 높이 순서는 M, X, A다.</p>
+        <ol>
+          <li id="passage-ims--45b68622784d0b74" data-passage="ims">M과 X를 각각 cycle 0에 놓는다. X가 residue 0의 ADD를 예약한다.</li>
+          <li id="passage-ims--95e76846cb9d4a6a" data-passage="ims">A는 M의 결과를 기다려 cycle 3부터 검사한다. 3에서는 X와 ADD가 겹치므로, residue 1이 비어 있는 cycle 4에 놓는다. 후보 구간은 배치된 선행만으로 정하므로, 다음 반복의 M이 요구하는 상한 3은 이 단계에서 보지 않는다.</li>
+          <li id="passage-ims--d621c7e22f2ff8bf" data-passage="ims">A → M은 다음 반복의 M이 A보다 먼저 발행되지 않도록 요구한다. 현재 다음 M은 cycle 0 + 3 = 3이므로 A의 cycle 4보다 빠르다. M을 빼고, 새 하한인 4 − 3 = 1에 다시 놓는다.</li>
+        </ol>
+        <p id="passage-ims--f9ffd43ef4a10760" data-passage="ims">이제 M은 cycle 1, A는 cycle 4, 다음 반복의 M도 cycle 4다. M → A의 지연 3과 A → M의 지연 0을 모두 지키며, 같은 residue의 M과 A는 서로 다른 유닛을 쓴다. 최종 배치는 s = {X: 0, M: 1, A: 4}다.</p>
+      </div>
+      <div id="passage-ims--ad30e282e8698a82" data-passage="ims" class="algo"><span class="head">알고리즘 6.1 (반복 modulo 스케줄링의 단순 모형)</span>
+<pre id="passage-ims--bafb87b0a1ea0481" data-passage="ims"><code>입력: 본체 G = (V, E), edge 지연 ℓ, 반복 거리 d, 기계 모델, 예산 비율 BR, 시작 간격 상한 MaxII
+자원 용량을 단독으로 넘는 연산이나 거리 0·양의 지연 합 순환이 있으면 거부
+for II in max(1, MII) .. MaxII:
+    h_II(v) ← v에서 시작하는 단순 경로 길이의 최댓값(끝 연산의 extent 포함), edge 지연은 ℓ(u, v) − d(u, v)·II   ▷ 우선순위
+    s ← 빈 스케줄;  MRT ← 0;  지난 자리 ← 없음;  budget ← BR · |V|
+    while 배치되지 않은 연산이 있고 budget > 0:
+        v ← 배치되지 않은 연산 가운데 h_II가 가장 큰 것
+        Estart ← max(0, max{ s(u) + ℓ(u, v) − d(u, v)·II : u는 배치된 선행 })
+        MaxTime ← Estart + II − 1
+        t ← [Estart, MaxTime]에서 MRT 충돌이 없는 첫 cycle
+        if t가 없으면:                                         ▷ 강제 배치
+            if v를 처음 놓거나 Estart > v의 지난번 자리:  t ← Estart
+            else:  t ← v의 지난번 자리 + 1          ▷ 같은 충돌의 반복을 피함
+        s(v) ← t;  MRT에 v의 예약을 residue별로 더한다
+        용량을 넘은 MRT 칸을 쓰는 v 밖의 연산을 모두 뺀다                    ▷ 축출
+        if 그래도 넘는 칸이 있으면:  v도 뺀다                ▷ v가 자기 자신과 충돌
+        (D<sub>II</sub>)가 깨진 배치된 후행을 뺀다
+        budget ← budget − 1
+    if 모두 배치되었으면 return (s, II)
+return 탐색 범위에서 스케줄을 찾지 못함</code></pre>
+      </div>
+      <p id="passage-ims--6c137d6f97038fb2" data-passage="ims">이 의사코드는 Rau의 IMS에서 축출과 배치 예산을 가져온다. 연산마다 예약표 하나를 고정해 쓰고, II를 바꿀 때마다 시간표와 이전 배치 기록을 비운다. 높이 h<sub>II</sub>는 각 edge의 가중치를 ℓ − d·II로 두고 계산하므로 II마다 다시 구한다.</p>
+      <details class="impl"><summary>계산 확인: 순환이 있는 그래프에서 높이 구하기</summary>
+        <p id="passage-ims--fec52d02bce0f315" data-passage="ims">여기서 단순 경로는 같은 정점을 두 번 지나지 않는 경로다. II ≥ RecMII이고 거리 0인 양의 순환이 없으면 모든 순환의 가중치가 0 이하이므로, 순환을 되풀이해도 높이가 커지지 않는다. 따라서 경로의 최댓값을 단순 경로에서 구할 수 있다. 가중치 0인 순환은 남을 수 있으므로 DAG를 전제로 한 알고리즘 4.1을 그대로 적용하지 않는다. 초기 높이를 각 연산의 extent로 두고 h(u) ← max(h(u), ℓ(u, v) − d(u, v)·II + h(v))를 모든 edge에 대해 |V| − 1회 완화해 계산할 수 있다.</p>
+      </details>
+      <p id="passage-ims--311510d905087adb" data-passage="ims">배치 후보는 이미 배치한 선행이 허용하는 가장 이른 시각 Estart에서 시작한다. II개 후보만 보면 자원 검사를 모든 residue에서 한 번씩 할 수 있다. 후행과의 의존은 배치 뒤 검사해, 위반하면 그 후행을 축출한다.</p>
+      <p id="passage-ims--ab49a89399e7cc9f" data-passage="ims">자원 조건을 만족하는 후보가 없으면 한 자리에 강제로 배치하고 충돌하는 연산을 빼낸다. 다시 놓을 때는 지난 자리보다 늦게 두어 같은 자리의 충돌을 피한다. 축출이 계속될 수 있으므로 배치 횟수를 BR·|V|로 제한하고, 예산을 다 쓰면 II를 올린다<cite data-ref="rau1994" data-loc="§3, 그림 4–5 (MICRO-27 판)"></cite>.</p>
+      <p id="passage-ims--06495b9dd01ed1a0" data-passage="ims">예산 소진은 주어진 횟수 안에 스케줄을 찾지 못했다는 뜻이다. 탐색 구간을 제한하고 모두 검사했다면 그 구간 안에서만 해가 없다고 결론 내릴 수 있다. 가능한 배치 전체를 배제하려면 예제 6.4처럼 제약으로 불가능성을 증명하거나, 모든 해를 포함하는 범위를 검사해야 한다.</p>
+      <details class="impl"><summary>더 보기: 배치 예산을 소진하는 예와 실험 결과</summary>
+        <p id="passage-ims--02e3a5d7683781cb" data-passage="ims">예제 6.4를 II = 2에서 돌리면 a를 0, b를 3에 놓은 뒤 a가 축출되어 2로, b가 축출되어 5로, 다시 a가 4로 밀려난다. 예산 BR·|V|번의 배치를 다 쓰면 II = 3으로 넘어가며, 거기서는 a = 0, b = 2로 두 번 만에 끝난다.</p>
+        <p id="passage-ims--582705b0e6d59c44" data-passage="ims">Rau는 1327개 루프에서 BR = 6으로 탐색했을 때 96%가 II = MII를 얻었다고 보고했다. 이 비율은 논문이 사용한 루프와 기계 모델에서 얻은 결과다<cite data-ref="rau1994" data-loc="§4, 표 3·그림 6 (MICRO-27 판)"></cite>.</p>
+      </details>
+      <div id="passage-ims--ccef4044dd8e3f59" data-passage="ims" class="practice"><span class="head">연습 문제 6.3</span>
+        <p id="passage-ims--09494cb40b01a3ec" data-passage="ims">같은 bank의 예제 루프(예제 6.2)를 II = 2에서 IMS로 손으로 돌려라. 높이는 정의 4.6으로 계산하고(모든 edge의 거리가 0이므로 II와 무관하다), 축출이 일어나는지 확인하라.</p>
+      </div>
+
+
+      <h2 data-passage="sms" id="sms"><span class="sec">6.5</span>Swing modulo scheduling: 순서로 수명을 줄이기</h2>
+      <p id="passage-sms--a3efb3d3b375b545" data-passage="sms">cycle 5에 값을 읽는 덧셈 앞에서 load를 cycle 1에 발행하면 결과는 3에 나온다. load를 3에 발행하면 결과가 5에 나와 즉시 읽힌다. II = 2에서 1과 3의 residue는 같으므로, 자원 사용을 그대로 두고 이 값이 레지스터를 차지하는 시간을 줄일 수 있다.</p>
+      <div id="passage-sms--60d3061aa6049e56" data-passage="sms" class="example"><span class="head">예제 6.7 (이른 배치가 늘리는 수명)</span>
+        <p id="passage-sms--e4b612583cb48a37" data-passage="sms">본체가 load Lx, Lz, 곱셈 M = Lx × 3, 덧셈 A = M + Lz, store S이고 LD는 하나다. load 둘 때문에 ResMII = 2다. II = 2에서 높이 순서 Lx, M, Lz, A, S로 Estart부터 놓으면 Lx 0, M 2, Lz 1(residue 0은 Lx가 차지), A 5, S 6을 얻는다. Lz의 결과는 1 + 2 = 3에 나오지만 A가 5에 읽으므로 2 cycle을 기다린다.</p>
+        <p id="passage-sms--ff1e46ffa5940346" data-passage="sms">A를 cycle 5에 먼저 놓으면 Lz의 가장 늦은 발행 시각은 5 − 2 = 3이다. cycle 1과 3은 residue 1로 같으므로 LD의 사용량은 그대로다. 이제 Lz의 결과가 cycle 5에 준비되어 바로 읽힌다.</p>
+        <p id="passage-sms--cdbe0e4e6d2a2c0c" data-passage="sms">발행 계약에서 Lz가 레지스터를 확보하는 구간은 [1, 6)에서 [3, 6)으로 줄어든다. II = 2이므로 이 구간은 반복마다 2 cycle씩 이동한다. 정상 상태에 동시에 살아 있는 Lz의 값은 최대 ⌈5/2⌉ = 3개에서 ⌈3/2⌉ = 2개로 줄어든다. 루프 전체의 레지스터 수는 다른 값의 수명과 할당 제약도 함께 봐야 한다(7장).</p>
+      </div>
+      <details class="impl"><summary>계산 확인: 발행·LEQ·EQ 계약의 수명</summary>
+        <p id="passage-sms--f2440c47eabd05d2" data-passage="sms">수명 [a, b)의 끝 b는 완료와 마지막 읽기 중 늦은 cycle에 1을 더한 값이다. 거리 d인 후행이 값을 읽는 시각은 s(후행) + d·II로 센다. 시작 a는 발행 계약에서 발행 cycle, LEQ 계약에서 발행 다음 cycle, EQ 계약에서 완료 cycle이다(정의 7.2). 어느 계약으로 세어도 위 예의 Lz 수명은 2 cycle 줄어든다.</p>
+      </details>
+      <p id="passage-sms--b843e140cba78fdc" data-passage="sms"><strong>Swing modulo scheduling(SMS)</strong>은 이런 수명 단축을 배치 순서로 유도한다. 순환에 묶인 연산을 먼저 다루고, 소비자가 먼저 배치되어 있으면 생산자를 그 소비자 가까이에 둔다. IMS와 달리 배치가 막혔을 때 연산을 축출하지 않고 II를 올린다<cite data-ref="llosa1996"></cite>.</p>
+      <details class="impl"><summary>선택 읽기: SMS의 순서와 배치 구간</summary>
+      <p id="passage-sms--6599c222f669ddcc" data-passage="sms">Llosa 외의 Swing modulo scheduling(SMS)은 이 관찰을 순서 매기기로 체계화한다<cite data-ref="llosa1996" data-loc="초록; §4.2–4.3"></cite>. 순서 단계는 그래프를 위아래로 번갈아 훑어(swing), 각 연산을 배치할 때 이미 배치된 이웃이 선행 쪽에만 있거나 후행 쪽에만 있게 하려 한다. 선행과 후행이 모두 배치된 연산은 순환마다 하나만 생기게 하려 하고, 순환이 있으면 ⌈L(C)/D(C)⌉가 가장 큰 순환부터 순서를 정하려 한다<cite data-ref="llosa1996" data-loc="4.2절"></cite>. 이 책은 순서가 따르려는 목표만 적는다. 순서를 만드는 알고리즘은 Llosa 외의 논문에 있다. 배치 단계에서 Early_start는 알고리즘 6.1의 Estart와 같고, Late_start = min{ s(w) − ℓ(v, w) + d(v, w)·II : w는 배치된 후행 }이다. ASAP는 edge 지연을 ℓ − d·II로 두고 잰 가장 이른 시각이다. 배치 단계의 규칙은 다음과 같다.</p>
+      <ul>
+        <li id="passage-sms--18bec6d8cc879a5b" data-passage="sms">선행만 배치되어 있으면 Early_start부터 Early_start + II − 1까지 늦은 쪽으로 훑는다.</li>
+        <li id="passage-sms--25183067428ab0b4" data-passage="sms">후행만 배치되어 있으면 Late_start부터 Late_start − II + 1까지 이른 쪽으로 훑는다. 연산이 소비자 바로 앞에 놓인다.</li>
+        <li id="passage-sms--c3dbee4bd6279dc5" data-passage="sms">둘 다 배치되어 있으면 Early_start부터 min(Late_start, Early_start + II − 1)까지 훑는다.</li>
+        <li id="passage-sms--64e365071fb78351" data-passage="sms">어느 쪽도 없으면 ASAP부터 II개를 훑는다.</li>
+      </ul>
+      <p id="passage-sms--775f358b95727d28" data-passage="sms">빈자리가 없으면 축출하지 않고 II를 1 올린다. 순서는 한 번만 정하고 II를 올려도 다시 쓴다<cite data-ref="llosa1996" data-loc="4.3절"></cite>. 예제 6.5에 SMS의 생각을 적용하면, 순환 {M, A}가 먼저 순서에 들어가 M이 0에 놓인다. A는 선행 M과 다음 반복의 후행 M이 모두 배치되어 있으므로 Early_start 3부터 min(Late_start 3, 3 + II − 1)까지, 곧 cycle 3 하나만 훑어 3(residue 0)에 놓인다. 그 뒤에 X가 ASAP 0에서 residue 0이 찼으므로 1에 놓여 II = 3을 축출 없이 얻는다. Llosa 외가 실험한 작은 루프 집합에서 SMS는 모든 경우에 최적 II를 얻었고, 최적 해보다 레지스터는 5%, stage 수는 1% 더 썼다(저자 보고)<cite data-ref="llosa1996" data-loc="초록"></cite>. 수명을 줄이려는 modulo 스케줄링은 Huff의 방법도 있다<cite data-ref="huff1993" data-loc="초록"></cite>. 표 6.2는 세 배치 방법과 modulo 위젯의 탐색을 비교한 것이다.</p>
+            </details>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 6.2 modulo 배치 방법의 비교. "막혔을 때" 열은 바로 II를 올리는지 이미 놓은 연산을 다시 놓는지를 가른다.</caption>
+        <thead><tr><th>방법</th><th>순서</th><th>막혔을 때</th><th>배치 방향</th><th>장점</th><th>약점</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-sms--34e0cffff07fdb8f" data-passage="sms">단순 list (예제 6.5)</td><td id="passage-sms--ad65b163828020d7" data-passage="sms">높이(거리 0인 edge만)</td><td id="passage-sms--9d36799255372a02" data-passage="sms">II + 1</td><td data-passage="sms">이른 쪽</td><td id="passage-sms--32a8354e2e344b15" data-passage="sms">빠름</td><td id="passage-sms--850ee299483ff7dc" data-passage="sms">순서에 민감해 II를 잃음</td></tr>
+          <tr><td id="passage-sms--c21eae6dabe1eb6a" data-passage="sms">IMS (알고리즘 6.1)</td><td id="passage-sms--8d3c9446e39a783d" data-passage="sms">높이 h<sub>II</sub></td><td id="passage-sms--315103ac19fffe5b" data-passage="sms">강제 배치와 축출, 예산 소진 시 II + 1</td><td data-passage="sms">이른 쪽</td><td id="passage-sms--dda7fd56e693896a" data-passage="sms">MII를 자주 달성(저자 보고 96%)</td><td id="passage-sms--54b1cf42e2f90bb7" data-passage="sms">수명을 보지 않음</td></tr>
+          <tr><td id="passage-sms--1a0312dfb6cd5aad" data-passage="sms">SMS (Llosa 외)</td><td id="passage-sms--75c8035c494c4c2c" data-passage="sms">순환 먼저, 위아래 번갈아</td><td id="passage-sms--79f01ce09716bf94" data-passage="sms">II + 1(축출 없음)</td><td id="passage-sms--164f50e6f3246828" data-passage="sms">이웃 쪽으로</td><td id="passage-sms--a0f982129842c338" data-passage="sms">수명이 짧음</td><td id="passage-sms--dba0432827a1baf2" data-passage="sms">순서가 틀리면 되돌리지 못함</td></tr>
+          <tr><td id="passage-sms--9edf28a4f42b9aa4" data-passage="sms">modulo 위젯의 탐색</td><td id="passage-sms--a4e87aa6e59a16ac" data-passage="sms">목록 순서</td><td id="passage-sms--ab90e91b9b77b893" data-passage="sms">되돌아가는 완전 탐색(예산)</td><td id="passage-sms--c90158690b8a4b31" data-passage="sms">창 [0, stage 상한·II − 1]</td><td id="passage-sms--b7ff8207b5c28730" data-passage="sms">창 안에서는 빠짐없음</td><td id="passage-sms--7451924000e53bfb" data-passage="sms">창 밖을 보지 않음(<a href="#pitfalls">흔한 오해와 함정</a>)</td></tr>
+        </tbody>
+      </table></div>
+      <p id="passage-sms--d6be3ee874d3811d" data-passage="sms">표 6.2의 마지막 행인 modulo 위젯의 탐색은 stage 상한으로 정한 창 안에서 여러 배치를 시험한다. 예를 들어 stage를 네 개로 제한하고 II = 1이면 창은 [0, 3]이다. 예제 루프의 A는 cycle 5 이후에 발행해야 하므로 창 안에는 해가 없다. stage 상한이 기계 제약인지 탐색 비용을 줄이기 위한 설정인지에 따라 이 결과의 의미가 달라진다.</p>
+      <div id="passage-sms--df58efb6178c3884" data-passage="sms" class="practice"><span class="head">연습 문제 6.4</span>
+        <p id="passage-sms--f369edb7bea05ea0" data-passage="sms">예제 6.7의 두 배치에서 Lz의 수명 [a, b)를 LEQ 계약과 EQ 계약(정의 7.2)으로 구하고, 발행 계약에서 구한 수명과 비교하라.</p>
+      </div>
+
+
+      <h2 data-passage="codegen" id="codegen"><span class="sec">6.6</span>코드 생성: prologue, kernel, epilogue</h2>
+      <p id="passage-codegen--9648a91d2eca5b02" data-passage="codegen">그림 6.1의 cycle 6에는 L<sub>6</sub>·M<sub>4</sub>·A<sub>1</sub>·S<sub>0</sub>가, cycle 7에는 L<sub>7</sub>·M<sub>5</sub>·A<sub>2</sub>·S<sub>1</sub>가 발행된다. 두 cycle의 연산 종류와 배치는 같고 반복 번호만 하나씩 증가한다. 이 모양을 되풀이하는 코드가 kernel이다. 그 앞에는 반복을 채우는 prologue, 뒤에는 남은 연산을 끝내는 epilogue가 온다.</p>
+      <div id="passage-codegen--d1e63f2bfb34d2bc" data-passage="codegen" class="prop"><span class="head">성질 6.3 (완료 시간)</span>
+        <p id="passage-codegen--18256cf0bf15820e" data-passage="codegen">len = max<sub>v</sub> (s(v) + ε(v))라 하자. V가 비어 있지 않을 때, N ≥ 1번 반복하는 modulo 스케줄의 완료 시간은 T(N) = (N − 1)·II + len이다.</p>
+        <p id="passage-codegen--c0348bde798c20cc" data-passage="codegen" class="proof">반복 k의 연산은 [k·II, k·II + len) 안에서 시작하고 끝나며, 이 구간의 끝은 k = N − 1에서 가장 늦다. 반복 N − 1에서 s(v) + ε(v) = len인 연산이 정확히 (N − 1)·II + len에 끝나므로 등호가 성립한다.</p>
+      </div>
+      <p id="passage-codegen--4f997257b0056461" data-passage="codegen">전체가 언제 끝나는지는 마지막 반복을 시작한 시각에 그 반복의 길이 len을 더해 구한다. 그림 6.1의 마지막 반복은 cycle 7에 시작하고 길이는 7이므로 cycle 14에 끝난다. 일반식은 T(N) = N + 6이다.</p>
+      <p id="passage-codegen--bb07675f9e08c9b9" data-passage="codegen">같은 bank를 쓰는 예제에서는 II = 2, len = 8이므로 T(12) = 11 × 2 + 8 = 30이다. 표 2.2의 펼친 list 스케줄은 load 12개를 먼저, store 12개를 나중에 모아 자원 하한 24에 닿는다. II는 정상 상태의 처리량을 정하지만, 반복 횟수가 유한할 때의 완료 시간에는 len도 영향을 준다.</p>
+      <p id="passage-codegen--df3c4ae1ef6be726" data-passage="codegen">prologue·kernel·epilogue를 따로 두는 표준 형태에서 N ≥ SC라면 모든 stage가 겹치는 kernel이 적어도 한 번 실행된다. kernel의 II개 명령어 중 연산 v는 residue s(v) mod II에 들어간다.</p>
+      <ol>
+        <li id="passage-codegen--6eaf6c60d98b15c3" data-passage="codegen"><strong>Prologue</strong>는 먼저 (SC − 1)·II cycle 동안 stage를 하나씩 켠다.</li>
+        <li id="passage-codegen--08d907a49af1d28c" data-passage="codegen"><strong>Kernel</strong>은 모든 stage가 켜진 II cycle을 N − SC + 1번 실행한다.</li>
+        <li id="passage-codegen--692e1e83c0c3f22a" data-passage="codegen"><strong>Epilogue</strong>는 새 반복 없이 (SC − 1)·II cycle 동안 남은 stage를 끝낸다.</li>
+      </ol>
+      <p id="passage-codegen--cb62c13496356048" data-passage="codegen">합계 (N + SC − 1)·II는 stage 경계까지 채운 발행 구간의 길이다. 마지막 발행까지 센 길이, 발행 구간에 들어 있는 빈 칸, 실제 완료 시간은 따로 본다. 예를 들어 s = 0, 지연 1인 연산을 II = 2로 두 번 발행하면 발행 구간은 4 cycle이지만 실제로는 cycle 3에 끝난다. 반대로 마지막 결과나 예약은 발행 구간 뒤까지 이어질 수도 있다.</p>
+      <div id="passage-codegen--913a357e97a42dce" data-passage="codegen" class="example"><span class="head">예제 6.8 (코드의 크기)</span>
+        <p id="passage-codegen--0c34f59aec2f0288" data-passage="codegen">예제 루프는 II = 1, SC = 7이다. prologue와 epilogue의 명령어를 각각 6개, kernel 명령어를 1개 저장하므로 기본 배치에는 명령어 13개가 필요하다. 반복이 8회라면 kernel을 두 번 실행해 실제 발행은 6 + 2 + 6 = 14 cycle이다.</p>
+        <p id="passage-codegen--744912def64d91ea" data-passage="codegen">저장된 연산은 prologue 11개, kernel 4개, epilogue 13개로 28개다. 이 수에는 루프 제어 명령과 레지스터 재사용을 위해 추가하는 복사나 본체 사본을 포함하지 않는다.</p>
+      </div>
+      <h3 data-passage="names" id="names"><span class="sec">6.6.1</span>겹친 반복의 레지스터 이름</h3>
+      <p id="passage-names--7a40ec5163e07f2b" data-passage="names">예제 루프의 첫 M은 cycle 2에 발행되고 A가 그 값을 cycle 5에 읽는다. 다음 세 반복의 M은 cycle 3, 4, 5에 발행된다. 타깃 레지스터를 발행할 때부터 확보하는 계약에서는 이 네 값의 수명이 겹치므로 각각에 다른 이름을 줘야 한다.</p>
+      <p id="passage-names--c1e7dcb6503e4af8" data-passage="names">Lam의 해법은 kernel을 K번 펼치고 사본마다 다른 레지스터 이름을 붙이는 것이다. 이것을 <strong>modulo variable expansion(MVE)</strong>이라 한다(정의 7.8)<cite data-ref="lam1988" data-loc="software pipelining과 modulo variable expansion 절"></cite><cite data-ref="aho2006" data-loc="10.5.10절"></cite>. K는 값별 ⌈λ/II⌉의 최댓값이다. 예제 루프에서 M은 cycle 2에 발행하고 A는 cycle 5에 읽으므로 수명은 cycle 6 직전에 끝난다. 시작은 발행 계약에서 2, LEQ에서 3, EQ에서 5다. 따라서 수명 λ는 각각 4, 3, 1이고, 이 예에서는 II = 1이며 M의 수명이 가장 길어 K도 각각 4, 3, 1이다.</p>
+      <p id="passage-names--73d77270ae3eb5fd" data-passage="names">펼친 kernel은 K 반복 단위로 돌므로 남는 반복을 따로 처리해야 한다. GCC는 kernel을 펼치는 대신 레지스터 복사를 넣어 겹친 값을 구분한다<cite data-ref="gcc-snapshot" data-loc="gcc/modulo-sched.cc · 머리 주석 L77–81"></cite>. 복사도 연산이므로 issue slot을 쓰고, 정리 6.1의 issue 수요를 늘려 ResMII를 올릴 수 있다.</p>
+      <p id="passage-names--efadbcd854ab654b" data-passage="names">EQ 예처럼 같은 연산이 서로 다른 반복에서 만든 값의 수명이 겹치지 않으면 K = 1이다. 이 경우 이름을 나누기 위한 kernel 사본은 필요 없다.</p>
+      <p id="passage-names--181b8647aa251640" data-passage="names">수명이 겹치는 경우에는 하드웨어로 이름을 바꿀 수도 있다. rotating register file(정의 7.9)은 레지스터 번호에 반복마다 바뀌는 기준을 더해 물리 레지스터를 고른다. 그래서 같은 이름이 반복마다 다른 레지스터를 가리킨다. Cydra 5가 이 하드웨어를 넣었고<cite data-ref="dehnert1989" data-loc="초록; pp. 26–38"></cite><cite data-ref="rau1992tr" data-loc="§1.1"></cite>, IA-64가 이어받았다. Rau 외는 사본마다 이름을 붙이는 MVE를 정적 이름 바꾸기, rotating register로 이름을 바꾸는 방법을 동적 재배정이라 부른다<cite data-ref="rau1992tr" data-loc="§2"></cite>.</p>
+      <h3 data-passage="kernel-only" id="kernel-only"><span class="sec">6.6.2</span>kernel만 있는 코드</h3>
+      <p id="passage-kernel-only--42d2b140763b5b7a" data-passage="kernel-only">kernel 한 벌로 시작과 끝까지 처리하려면, 각 stage의 실행 여부를 따로 표시한다. 첫 실행에는 stage 0만 켜 L을 발행한다. II = 2인 같은 bank 예에서는 두 번째 실행 때 새 반복의 L과 앞 반복의 M이 함께 발행된다. 새 반복을 모두 시작한 뒤에는 stage 0부터 차례로 끈다.</p>
+      <p id="passage-kernel-only--0a508671d4a7571e" data-passage="kernel-only">stage의 켜짐을 나타내는 <strong>술어(predicate)</strong>를 회전시키면 kernel을 한 번 실행할 때마다 이 상태를 한 칸씩 옮길 수 있다. Rau 외는 kernel 한 벌로 루프 전체를 실행하는 형태를 kernel-only 코드라 부른다<cite data-ref="rau1992tr" data-loc="§1.2, §2.1"></cite>.</p>
+      <details class="impl"><summary>ISA 세부: IA-64의 회전과 br.ctop</summary>
+        <p id="passage-kernel-only--75988a71fc609e77" data-passage="kernel-only">IA-64에서는 predicate p16–p63, 부동소수점 레지스터 f32–f127이 회전하고, 일반 레지스터는 r32부터 alloc 명령이 정한 8의 배수 개가 회전한다<cite data-ref="itanium-sdm" data-loc="p. 1:181"></cite>. 루프 분기 br.ctop은 새 반복의 시작을 세는 loop count LC가 0이 아니면 LC를 줄이고 p63을 1로 둔 뒤 회전해 그 1이 p16에 오게 한다. LC가 0이면 비우기 구간을 제어하는 epilogue count EC가 남은 동안 0을 넣으며 회전하고, EC가 1일 때 빠져나온다<cite data-ref="itanium-sdm" data-loc="pp. 1:186–187, 그림 5-1"></cite>. stage j의 연산은 p(16 + j)로 제어한다.</p>
+      </details>
+      <details class="impl"><summary>선택 읽기: IA-64의 LC·EC 계산과 TI SPLOOP</summary>
+      <p id="passage-kernel-only--057607e1928dd643" data-passage="kernel-only">표 6.3은 같은 bank의 예제 루프(II = 2, stage L 0, M 1, A 2, S 3)를 N = 3으로 실행한 것이다. 1은 해당 stage를 실행하고 0은 건너뛴다는 뜻이다. LC(loop count)는 새 반복을 시작할 남은 횟수, EC(epilogue count)는 비우기 구간의 남은 제어 횟수를 나타낸다. 처음에 LC = N − 1 = 2, EC = SC = 4, p16 = 1로 둔다.</p>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 6.3 kernel-only 코드의 stage 술어 (IA-64 br.ctop의 의미를 따른 손계산)</caption>
+        <thead><tr><th class="num">kernel 실행</th><th class="num">p16</th><th class="num">p17</th><th class="num">p18</th><th class="num">p19</th><th>실행되는 연산</th><th>br.ctop 직전 LC, EC</th></tr></thead>
+        <tbody>
+          <tr><td data-passage="kernel-only" class="num">0</td><td data-passage="kernel-only" class="num">1</td><td data-passage="kernel-only" class="num">0</td><td data-passage="kernel-only" class="num">0</td><td data-passage="kernel-only" class="num">0</td><td id="passage-kernel-only--929172fae51e7c4f" data-passage="kernel-only">L0</td><td id="passage-kernel-only--28466c77d9625b1f" data-passage="kernel-only">2, 4 → LC 1</td></tr>
+          <tr><td data-passage="kernel-only" class="num">1</td><td data-passage="kernel-only" class="num">1</td><td data-passage="kernel-only" class="num">1</td><td data-passage="kernel-only" class="num">0</td><td data-passage="kernel-only" class="num">0</td><td id="passage-kernel-only--de6b06e9f7ab8c6e" data-passage="kernel-only">L1, M0</td><td id="passage-kernel-only--207a50cd231e187e" data-passage="kernel-only">1, 4 → LC 0</td></tr>
+          <tr><td id="passage-kernel-only--d4735e3a265e16ee" data-passage="kernel-only" class="num">2</td><td data-passage="kernel-only" class="num">1</td><td data-passage="kernel-only" class="num">1</td><td data-passage="kernel-only" class="num">1</td><td data-passage="kernel-only" class="num">0</td><td id="passage-kernel-only--bd4a2a974b8cd04e" data-passage="kernel-only">L2, M1, A0</td><td id="passage-kernel-only--ab56e02c6778bdb7" data-passage="kernel-only">0, 4 → EC 3</td></tr>
+          <tr><td id="passage-kernel-only--4e07408562bedb8b" data-passage="kernel-only" class="num">3</td><td data-passage="kernel-only" class="num">0</td><td data-passage="kernel-only" class="num">1</td><td data-passage="kernel-only" class="num">1</td><td data-passage="kernel-only" class="num">1</td><td id="passage-kernel-only--83699287f69111a2" data-passage="kernel-only">M2, A1, S0</td><td id="passage-kernel-only--3ab87829f6063c5e" data-passage="kernel-only">0, 3 → EC 2</td></tr>
+          <tr><td id="passage-kernel-only--4b227777d4dd1fc6" data-passage="kernel-only" class="num">4</td><td data-passage="kernel-only" class="num">0</td><td data-passage="kernel-only" class="num">0</td><td data-passage="kernel-only" class="num">1</td><td data-passage="kernel-only" class="num">1</td><td id="passage-kernel-only--40bdc3fe08d7916c" data-passage="kernel-only">A2, S1</td><td id="passage-kernel-only--24605d88f26624da" data-passage="kernel-only">0, 2 → EC 1</td></tr>
+          <tr><td id="passage-kernel-only--ef2d127de37b942b" data-passage="kernel-only" class="num">5</td><td data-passage="kernel-only" class="num">0</td><td data-passage="kernel-only" class="num">0</td><td data-passage="kernel-only" class="num">0</td><td data-passage="kernel-only" class="num">1</td><td id="passage-kernel-only--adfa2b24c2d924fe" data-passage="kernel-only">S2</td><td id="passage-kernel-only--19e16461d9185e2d" data-passage="kernel-only">0, 1 → 빠져나옴</td></tr>
+        </tbody>
+      </table></div>
+      <p id="passage-kernel-only--39d13d2aefa066d9" data-passage="kernel-only">kernel은 N + SC − 1 = 6번 실행되어 발행 구간의 길이가 6 × 2 = 12 cycle이다. 이 예제에서는 마지막 store도 그 안에 끝나므로 성질 6.3의 T(3) = 2 × 2 + 8 = 12와 같다. 꺼진 stage의 slot은 비어 있지만, 저장하는 코드는 kernel 한 벌이다.</p>
+      <p id="passage-kernel-only--ee898bfe3a292679" data-passage="kernel-only">일반적으로 발행 구간의 길이는 (N + SC − 1)·II다. 모든 연산의 완료 시각은 별도로 성질 6.3으로 계산해야 한다. SC는 <em>마지막 발행</em>이 놓인 stage까지 세므로, 결과가 SC·II 안에 모두 나온다는 보장은 없다. 예를 들어 s(M) = 0, II = 1, 곱셈 지연 3이면 SC = 1이다. N = 8에서 발행은 cycle 0–7, 모두 여덟 칸이지만 마지막 결과는 cycle 10에 나온다. 제어 흐름이 kernel을 빠져나오는 것과 모든 결과가 준비되는 것은 다른 사건이다.</p>
+      <p id="passage-kernel-only--65c87387299d2aa7" data-passage="kernel-only">DSP는 같은 일을 명령어 버퍼로 하기도 한다. TI C64x+의 SPLOOP는 반복 하나를 전용 버퍼에 담고, 하드웨어가 그 반복의 사본들을 ii 간격으로 겹쳐 실행한다. 버퍼에는 execute packet을 14개까지 담을 수 있다<cite data-ref="ti-spru732" data-loc="§7.2, §7.4.1"></cite>. TI 컴파일러 문서는 이 방식에서 반복 하나만 program memory에 두므로 코드가 작고 루프가 interrupt를 받을 수 있다고 적으며, ii가 14 cycle을 넘거나 반복 하나의 동적 길이가 48 cycle을 넘으면 이 버퍼를 쓰지 않는다고 적는다<cite data-ref="ti-sprui04" data-loc="4.8절"></cite>. 하드웨어 버퍼의 크기가 II와 stage 수의 상한이 되는 실제 예다. 3장 3.5절에서 본 IMEM 비용을 하드웨어로 줄이는 방법이기도 하다.</p>
+            </details>
+      <h3 data-passage="tripcount" id="tripcount"><span class="sec">6.6.3</span>짧은 반복 수</h3>
+      <p id="passage-tripcount--6e02ecfb486adca6" data-passage="tripcount">반복이 4번뿐이면 cycle 4에 새 load를 발행해서는 안 된다. 예제 루프의 표준 prologue는 SC = 7이라 처음 6개 반복을 시작하므로 그대로 쓸 수 없다. 모든 stage가 켜진 kernel은 N ≥ SC일 때만 실행하며, 이때 실행 횟수는 N − SC + 1이다.</p>
+      <p id="passage-tripcount--6fee8ff0a9ff99d0" data-passage="tripcount">N = 0이면 루프 전체를 건너뛴다. N ≥ 1인 짧은 루프는 다음 세 방법으로 처리할 수 있다.</p>
+      <ol>
+        <li id="passage-tripcount--74a9cf657f18be18" data-passage="tripcount">실행 시점에 N을 검사해 짧으면 pipelining하지 않은 원래 루프로 간다. TI C7000 컴파일러는 반복 수가 최소 안전 반복 수(minimum safe trip count)보다 작으면 이 경로를 택한다<cite data-ref="ti-c7000-swp" data-loc="§5.1.5.5 Minimum Safe Iteration Count"></cite>.</li>
+        <li id="passage-tripcount--0b2514350173b9d0" data-passage="tripcount">kernel-only 코드에서 새 반복의 시작과 남은 stage의 실행을 제어한다. 이 방식은 N ≥ 1인 모든 경우를 같은 코드로 처리한다. 예제 루프의 N = 4는 (4 + 6)·1 = 10 cycle이다.</li>
+        <li id="passage-tripcount--4366aba5127d5865" data-passage="tripcount">prologue에서 N개 반복을 시작한 뒤, 이미 시작한 반복만 마무리하는 epilogue로 분기한다. N = SC − 1이면 표준 prologue를 모두 실행한 뒤 kernel만 건너뛴다. N이 더 작으면 prologue도 일찍 끝낸다.</li>
+      </ol>
+      <p id="passage-tripcount--67961d0bafa9f24d" data-passage="tripcount">N &lt; SC − 1이면 셋째 방법은 시작한 반복 수에 맞춰 epilogue도 조정한다.</p>
+      <details class="impl"><summary>계산: 두 반복만 시작하면 어떤 연산을 마무리하는가</summary>
+      <p id="passage-tripcount--efef6acb147833d3" data-passage="tripcount">같은 bank 예에서는 II = 2, SC = 4이고 stage 0, 1, 2, 3에 각각 L, M, A, S가 있다. N = 2이면 prologue는 cycle 0–3에 L<sub>0</sub>, L<sub>1</sub>, M<sub>0</sub>를 발행한다. 이후 두 반복에 남은 연산은 다음과 같다.</p>
+      <ul>
+        <li id="passage-tripcount--cb7b76b38e154ba0" data-passage="tripcount">cycle 4–5: M<sub>1</sub>, A<sub>0</sub></li>
+        <li id="passage-tripcount--b353d6977fac2b1d" data-passage="tripcount">cycle 6–7: A<sub>1</sub>, S<sub>0</sub></li>
+        <li id="passage-tripcount--ce91f5e6ebfb53e6" data-passage="tripcount">cycle 8–9: S<sub>1</sub></li>
+      </ul>
+      <p id="passage-tripcount--8bd87d24d7a78749" data-passage="tripcount">표준 epilogue의 첫 두 cycle에는 마지막 반복의 M, 그 앞 반복의 A, 두 반복 앞의 S가 들어 있다. 여기서는 반복 1과 0만 시작했으므로 첫 구간에 대응하는 store가 없다. 첫 구간의 store만 건너뛰면 나머지 두 구간은 그대로 실행할 수 있다.</p>
+      </details>
+      <p id="passage-tripcount--0b378bb805d4e9f9" data-passage="tripcount">세 방법은 모두 루프에 들어갈 때 N을 안다고 전제한다. 첫째 방법은 그 N을 검사하고, 둘째와 셋째 방법은 반복 N개를 시작한 뒤 새 반복을 멈춘다. 본체 안에서 계산한 값으로 종료가 정해지는 루프에서는 이 전제가 성립하지 않는다. 반복 k + 1은 반복 k보다 II cycle 뒤에 시작하므로, 반복 k의 종료 조건이 그 반복을 시작하고 II cycle이 지난 뒤에야 계산되면 루프가 반복 k에서 끝나는지 알기 전에 반복 k + 1이 이미 시작된다. 이런 루프는 9.3절의 선택 읽기 “출구가 있는 루프”에서 다룬다.</p>
+      <p id="passage-tripcount--871ca8c93c30e2b6" data-passage="tripcount">정상 상태 kernel의 반복 수를 hardware loop의 계수로 옮길 때의 경계는 <a href="ch11-isa.html#hardware-loop">11.3절</a>에서 구분한다.</p>
+      <div class="widget" data-widget="modulo" data-kernel="axpy" data-iters="8"></div>
+      <div id="passage-tripcount--70a8686920d39f02" data-passage="tripcount" class="practice"><span class="head">실습 6.2</span>
+        <p id="passage-tripcount--2727434a02eca0f4" data-passage="tripcount">위 위젯의 펼친 실행표를 그림 6.1과 맞추어 보라. stage 수 SC = 7이고 모든 stage가 발행에 참여하는 kernel 구간이 cycle 6–7이다. <strong>펼칠 반복</strong>을 6으로 줄이면 kernel 구간이 사라지고 경고가 나온다. 반복 수가 SC − 1 이하이면 모든 stage가 함께 차는 cycle이 없기 때문이다. <strong>수명 계약</strong>을 세 가지로 바꾸어 MVE 배수가 4, 3, 1로 바뀌는 것도 확인하라(7.4절).</p>
+      </div>
+      <div id="passage-tripcount--fe34cd46b79ab116" data-passage="tripcount" class="practice"><span class="head">연습 문제 6.5</span>
+        <p id="passage-tripcount--f840b6221a4a2283" data-passage="tripcount">같은 bank의 예제 루프(II = 2, SC = 4)를 N = 2로 kernel-only 코드로 돌리면 kernel은 몇 번 실행되고 몇 cycle이 걸리는가? prologue·epilogue를 따로 만든 코드는 이 N에서 실행할 수 있는가?</p>
+      </div>
+
+
+      <h2 data-passage="recurrences" id="recurrences"><span class="sec">6.7</span>하한을 낮추는 변환</h2>
+      <p id="passage-recurrences--012d7c56dc67a138" data-passage="recurrences">누산기가 하나면 다음 덧셈은 앞 덧셈의 결과를 기다린다. 짝수 반복과 홀수 반복이 다른 누산기를 쓰면 같은 누산기를 두 반복에 한 번 갱신한다. 이렇게 반복 사이의 의존을 바꾸면 II의 하한을 낮출 수 있다.</p>
+      <div id="passage-recurrences--eb4a339666616dac" data-passage="recurrences" class="example"><span class="head">예제 6.9 (누산기 나누기)</span>
+        <p id="passage-recurrences--a1e20037735db3cc" data-passage="recurrences">내적 s = s + x[i]·y[i]에서 반복 i의 덧셈 A는 다음 반복의 A에 누산기 값을 넘긴다. 예제 기계의 덧셈 지연만 1에서 4로 늘리면 edge가 ⟨4, 1⟩이 되어 RecMII가 1에서 4로 오른다. 자원 하한은 load 둘이 LD 하나를 쓰므로 여전히 2다(표 6.1의 dot).</p>
+        <p id="passage-recurrences--337794fa5504dfc6" data-passage="recurrences">누산기를 K개(s<sub>0</sub>, …, s<sub>K−1</sub>) 두고 반복 i가 s<sub>i mod K</sub>에 더하면, 같은 누산기를 K번마다 갱신한다. edge가 ⟨4, K⟩로 바뀌므로 RecMII = ⌈4/K⌉다. K = 2이면 RecMII = 2다. 서로 다른 bank에서 x와 y를 읽는다면 표 6.1의 배치(Lx 0, Ly 1, M 3, A 6)로 실제 II = 2를 얻는다. 같은 누산기의 다음 덧셈까지 2·II = 4 cycle이 지나고, LD는 두 residue에 하나씩 들어간다. 이 기계에서 누산기를 더 늘려도 LD가 정한 하한 2는 그대로다.</p>
+        <p id="passage-recurrences--8ba762ed02ec699a" data-passage="recurrences">반복마다 쓸 누산기 이름은 kernel을 펼치거나 rotating register를 써서 바꿀 수 있다(6.6.1절). 루프가 끝난 뒤 부분합 K개를 K − 1번의 덧셈으로 합친다.</p>
+      </div>
+      <p id="passage-recurrences--1f7ec6be050098bf" data-passage="recurrences">이 변환은 합산 순서를 바꾼다. w비트 정수 덧셈을 매번 2<sup>w</sup>로 나눈 나머지로 계산하는 wrap-around 계약에서는 결합법칙과 교환법칙이 성립해 결과가 같다. 부동소수점은 덧셈마다 반올림하므로 합산 순서에 따라 결과가 달라질 수 있다.</p>
+      <div id="passage-recurrences--17df1e079bc90cbd" data-passage="recurrences" class="example"><span class="head">예제 6.10 (binary32에서 순서가 바꾸는 결과)</span>
+        <p id="passage-recurrences--13656e2462239510" data-passage="recurrences">binary32로 x = [10<sup>8</sup>, 1, −10<sup>8</sup>, 1]을 더한다. 10<sup>8</sup>은 binary32로 정확히 표현되지만 10<sup>8</sup> + 1은 가장 가까운 값으로 반올림되어 10<sup>8</sup>이 된다(그 근처의 간격이 8이다). 순서대로 더하면 (((0 + 10<sup>8</sup>) + 1) − 10<sup>8</sup>) + 1 = 1이다. 누산기 둘로 짝수 번째와 홀수 번째를 따로 더하면 (10<sup>8</sup> − 10<sup>8</sup>) + (1 + 1) = 2다. 각 덧셈 뒤에 binary32 반올림을 적용한 결과다.</p>
+      </div>
+      <p id="passage-recurrences--d0b15d5cb9cddd71" data-passage="recurrences">일반적인 부동소수점 루프에서 이 변환을 적용하려면 연산의 결합 순서를 바꿀 수 있다는 허용이 필요하다. GCC의 <code>-fassociative-math</code> 옵션과 LLVM IR 연산의 <code>reassoc</code> 플래그가 그런 허용을 나타낸다<cite data-ref="gcc-optimize-doc" data-loc="-fassociative-math"></cite><cite data-ref="llvm-langref" data-loc="Fast-Math Flags · reassoc"></cite>.</p>
+      <p id="passage-recurrences--72f5e415a6635545" data-passage="recurrences">본체를 펼쳐 여러 반복을 새 본체 하나로 묶으면 II가 정수여서 생기는 올림 비용을 줄일 수 있다. 원래 반복에 load 3개가 있고 LD 포트가 2개이면 자원 하한은 ⌈3/2⌉ = 2 cycle이다. 반복 2개를 새 본체로 묶으면 새 본체의 하한은 ⌈6/2⌉ = 3 cycle, 원래 반복 하나로 환산한 하한은 1.5 cycle이다.</p>
+      <p id="passage-recurrences--fc0a4af0512409bc" data-passage="recurrences">반복 사이의 순환에도 같은 계산을 적용한다. L(C) = 3, D(C) = 2라면 RecMII = ⌈3/2⌉ = 2다. 반복 두 개를 묶으면 짝수·홀수 반복이 각각 ⟨3, 1⟩의 사슬을 이룬다. 하한은 묶음당 3 cycle, 원래 반복당 1.5 cycle이다. 12장의 타일 파이프라인도 같은 계산으로, 두 타일마다 13 cycle이 필요한 순환에서 간격 6과 7을 번갈아 써 평균 6.5를 얻는다.</p>
+      <div id="passage-recurrences--ddb0579e98839b77" data-passage="recurrences" class="prop"><span class="head">성질 6.4 (펼침이 되찾는 몫)</span>
+        <p id="passage-recurrences--7e999be536baede3" data-passage="recurrences">본체를 U번 펼친 루프의 자원 하한을 원래 반복 하나로 나눈 값은 max<sub>r</sub> ⌈U·D(r)/c(r)⌉ / U이고, 이 값은 max<sub>r</sub> D(r)/c(r) 이상이며 U·D(r)/c(r)가 모두 정수이면 같아진다. 어떤 스케줄도 N번 반복을 N·max<sub>r</sub> D(r)/c(r) cycle보다 빨리 끝낼 수 없다.</p>
+        <p id="passage-recurrences--90f26eeeb22cd722" data-passage="recurrences" class="proof">펼친 본체는 r을 U·D(r)만큼 쓰므로 정리 6.1에서 ResMII<sub>U</sub> = max<sub>r</sub> ⌈U·D(r)/c(r)⌉이다. ⌈x⌉ ≥ x이므로 U로 나눈 값은 max D(r)/c(r) 이상이고, 모든 x가 정수이면 등호다. 마지막 주장: N번 반복하는 어떤 스케줄이든 r을 N·D(r)만큼 쓰고 cycle마다 c(r) 이하만 쓰므로 T ≥ N·D(r)/c(r)이다(성질 2.2).</p>
+      </div>
+      <p id="passage-recurrences--2b7aec8f2efd814a" data-passage="recurrences">대가는 코드 크기와 레지스터, 그리고 반복 수가 펼친 배수로 나누어떨어지지 않을 때의 나머지 처리다. IMEM 크기가 이 변환의 상한이 된다(3.5절). 메모리 의존을 지우는 변환, 바깥 루프를 펼쳐 안쪽 본체에 합치는 unroll-and-jam, 반복 사이의 중복 load 제거와 back-substitution은 <a href="ch09-loops.html">9장</a>이 이 두 변환과 함께 분류한다(표 9.4).</p>
+      <div id="passage-recurrences--cc09cf856896c7c2" data-passage="recurrences" class="practice"><span class="head">연습 문제 6.6</span>
+        <p id="passage-recurrences--f494b2c7a2b58bda" data-passage="recurrences">부동소수점 합산 순서를 바꿀 수 있다고 하자. dot 루프에서 두 load가 LD 하나를 쓰고 덧셈 지연이 4이면, 최소 II를 달성하는 데 필요한 누산기는 몇 개인가? LD를 둘로 늘린 경우와 비교하라. x와 y는 서로 다른 bank에 있다고 둔다.</p>
+      </div>
+
+
+      <h2 data-passage="implementations" id="implementations"><span class="sec">6.8</span>실제 구현: pipeliner를 읽는 법</h2>
+      <p id="passage-implementations--af1e0b12451e92f2" data-passage="implementations">소스에서 먼저 II의 시작값을 계산하는 곳, 그 II에 연산을 배치하는 곳, 시간표를 코드로 바꾸는 곳을 찾는다. LLVM과 GCC는 SMS 계열이고, Peano는 레지스터 할당 뒤에 여러 탐색 규칙을 시험한다.</p>
+      <p id="passage-implementations--6574549e9e49833f" data-passage="implementations">모두 고정 commit의 소스를 사용한다<cite data-ref="llvm-snapshot"></cite><cite data-ref="gcc-snapshot"></cite><cite data-ref="llvm-aie-snapshot"></cite>. 함수의 줄 번호는 <a href="#source-lines">장 노트의 소스 위치 표</a>에 있다.</p>
+      <h3 data-passage="impl-llvm" id="impl-llvm"><span class="sec">6.8.1</span>LLVM MachinePipeliner</h3>
+      <p id="passage-impl-llvm--0b0c31568301808b" data-passage="impl-llvm">이 장에서 읽은 LLVM 버전의 MachinePipeliner는 타깃이 사용을 허용하면 레지스터 할당 전 SSA에서 SMS로 배치한다. 별도 코드 생성기가 prologue·kernel·epilogue를 만든다. 자원 검사는 타깃의 <code>useDFAforSMS()</code> 설정에 따라 itinerary 기반 DFA 또는 SchedModel 기반 관리자가 맡는다. DFA 경로에는 명령의 자원 예약을 적은 itinerary가 필요하다<cite data-ref="llvm-snapshot" data-loc="MachinePipeliner.cpp · runMachinePipeliner L438–446; ResourceManager L4024–4029"></cite>.</p>
+      <p id="passage-impl-llvm--427dc1806238ece9" data-passage="impl-llvm">배치가 막히거나 stage 제한을 넘으면 다음 II를 시도한다. <code>-pipeliner-max-stages</code>의 기본값 3은 0부터 센 마지막 stage <em>번호</em>의 상한이다. 표 6.2의 stage <em>개수</em> 상한으로는 4에 해당한다.</p>
+      <details class="impl"><summary>명세·소스와 탐색 정책의 세부</summary>
+      <p id="passage-impl-llvm--b3a00ebc5d73c341" data-passage="impl-llvm"><code>calculateRecMII</code>의 주석은 순환마다 delay − II·distance ≤ 0을 만족하는 가장 작은 II를 구한다고 적지만, 이 버전의 코드는 거리를 1로 고정한다<cite data-ref="llvm-snapshot" data-loc="MachinePipeliner.cpp · calculateRecMII L2072"></cite>. 배치가 막힌 II에서는 연산을 축출하지 않는다. stage 제한은 <code>getMaxStageCount</code>가 계산한 (LastCycle − FirstCycle)/II의 몫에 적용한다. 예제 루프에서 S가 L보다 6 cycle 뒤라면 II = 1에서 마지막 번호 6은 기본 상한을 넘고, II = 2에서 3은 상한 이하다.</p>
+      <p id="passage-impl-llvm--3ea7e76e54689bc8" data-passage="impl-llvm"><strong>무엇을 구현하나.</strong> <code>MachinePipeliner.cpp</code>의 머리 주석은 이 pass가 SMS의 구현이며, register allocation 직전 SSA 상태에서 돌고, 성공하면 prolog 블록, pipelined kernel, epilog 블록을 만들며, 주어진 MII에서 실패하면 1을 늘려 다시 시도하고, MII 계산과 배치 가능 여부에 <code>DFAPacketizer</code>를 쓴다고 적는다(<a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachinePipeliner.cpp#L9-L28">L9–28</a>)<cite data-ref="llvm-snapshot" data-loc="MachinePipeliner.cpp · 머리 주석"></cite>.</p>
+      <p id="passage-impl-llvm--74ef5d163fb310ca" data-passage="impl-llvm"><strong>어디를 읽나.</strong> 흐름은 <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachinePipeliner.cpp#L899"><code>SwingSchedulerDAG::schedule</code></a>에 있다. 의존 그래프를 만들고 순환을 찾은 뒤 <code>calculateResMII</code>와 <code>calculateRecMII</code>로 하한을 구하고, <code>computeNodeOrder</code>로 순서를 정하고, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachinePipeliner.cpp#L2906"><code>schedulePipeline</code></a>이 II를 MII부터 올리며 배치한다<cite data-ref="llvm-snapshot" data-loc="MachinePipeliner.cpp · SwingSchedulerDAG::schedule, schedulePipeline"></cite>. 배치 규칙은 6.5절의 SMS 규칙과 같다. 선행만 있으면 Early_start부터 늦은 쪽으로 II개를, 후행만 있으면 Late_start부터 이른 쪽으로 II개를 훑는다. 펼치기는 별도 파일이다. <code>ModuloSchedule.h</code>는 스케줄을 "명령마다 Cycle과 Stage"로 정의하고, <code>ModuloScheduleExpander</code>, <code>PeelingModuloScheduleExpander</code>, 그리고 레지스터 수명이 겹치지 않을 만큼 kernel을 펼치는 <code>ModuloScheduleExpanderMVE</code>를 둔다<cite data-ref="llvm-snapshot" data-loc="ModuloSchedule.h · 머리 주석, L162·L297·L393–395"></cite>. 반복 수가 적은 경우는 target hook <code>createTripCountGreaterCondition</code>으로 prolog에서 epilog로 건너뛰는 분기를 만들어 처리한다<cite data-ref="llvm-snapshot" data-loc="TargetInstrInfo.h L862–875; ModuloSchedule.cpp · ModuloScheduleExpander::addBranches"></cite>.</p>
+
+            </details>
+      <h3 data-passage="impl-gcc" id="impl-gcc"><span class="sec">6.8.2</span>GCC의 SMS</h3>
+      <p id="passage-impl-gcc--aa5bf62ed7cc7c72" data-passage="impl-gcc">이 GCC 구현은 반복 수가 stage 수 이하면 원래 루프를 사용한다. 반복 수를 컴파일할 때 모르면 실행 중 <code>count &gt; stage_count</code>를 검사한다. 이는 이 구현이 변환을 적용하는 조건이다<cite data-ref="gcc-snapshot" data-loc="gcc/modulo-sched.cc · sms_schedule L1660–1666, L1739"></cite>.</p>
+      <details class="impl"><summary>명세·소스와 탐색 정책의 세부</summary>
+      <p id="passage-impl-gcc--24db4f4bfa97dabe" data-passage="impl-gcc"><code>res_MII</code>는 타깃이 계산을 제공하지 않으면 명령 수를 발행 폭으로 나눠 구한다. <code>get_sched_window</code>의 주석은 배치할 시각이 없는 특별한 경우에 선행이나 후행을 빼내는 제한된 되돌림을 설명한다.</p>
+      <p id="passage-impl-gcc--230e291d41654d96" data-passage="impl-gcc"><strong>무엇을 구현하나.</strong> <code>modulo-sched.cc</code>의 머리 주석은 Llosa 외의 두 논문을 들고, 각 명령을 "모든 선행 뒤 <em>또는</em> 모든 후행 뒤"에 오도록 정렬하며, 실패하면 "II++ 하고 다시" 시도하고, II보다 긴 수명에는 레지스터 복사로 MVE를 한다고 적는다. 대상은 반복 수를 쉽게 조정할 수 있는 do-loop다<cite data-ref="gcc-snapshot" data-loc="gcc/modulo-sched.cc · 머리 주석 L50–96"></cite>.</p>
+      <p id="passage-impl-gcc--5ca086b7e8fd362e" data-passage="impl-gcc"><strong>어디를 읽나.</strong> <code>sms_order_nodes</code>가 순서를 정하며 recMII를 돌려주고, <code>sms_schedule_by_order</code>와 <code>get_sched_window</code>가 배치한다. 배치 창의 규칙은 <code>get_sched_window</code> 앞의 주석에 6.5절의 네 경우로 적혀 있다. 펼치기는 <code>generate_prolog_epilog</code>와 <code>schedule_reg_moves</code>다<cite data-ref="gcc-snapshot" data-loc="gcc/modulo-sched.cc · sms_order_nodes, get_sched_window, schedule_reg_moves"></cite>.</p>
+
+            </details>
+      <h3 data-passage="impl-aie" id="impl-aie"><span class="sec">6.8.3</span>AMD Peano의 post-RA pipeliner와 solver</h3>
+      <p id="passage-impl-aie--d24d7eaff552c1da" data-passage="impl-aie">Peano는 레지스터 할당 뒤에 여러 배치 규칙을 시험한다. Z3를 포함한 빌드에서는 사용자가 지정한 목표 II에서 휴리스틱이 실패했을 때 solver를 시도할 수 있다. solver는 의존 제약과 slot·메모리 bank 충돌을 검사하고, 발행 뒤 offset별 자원 점유는 그 결과를 받은 <code>CheckFixedSchedule</code>이 다시 검사한다<cite data-ref="llvm-aie-snapshot" data-loc="AIESWPSolver.cpp · SWPSolver::slots, latencies, conflicts; AIEPostPipeliner.cpp · applySolver"></cite>.</p>
+      <details class="impl"><summary>명세·소스와 탐색 정책의 세부</summary>
+      <p id="passage-impl-aie--2585dbcbff75f03c" data-passage="impl-aie"><code>applySolver</code>는 solver가 낸 발행 시각을 받아 <code>CheckFixedSchedule</code>로 전체 제약을 다시 확인한다<cite data-ref="llvm-aie-snapshot" data-loc="AIEPostPipeliner.cpp · applySolver"></cite>. Z3를 포함해 빌드했는지에 따라 같은 입력의 결과 II가 달라질 수 있다. 이 하드웨어의 zero-overhead loop는 0회 반복을 지원하지 않으므로, pipelining 뒤에도 반복 수가 1 이상이어야 한다<cite data-ref="llvm-aie-snapshot" data-loc="AIEPostPipeliner.cpp · hasSufficientMinTripCount L2043–2050"></cite>.</p>
+      <p id="passage-impl-aie--704d83d67068ee0d" data-passage="impl-aie"><strong>무엇을 구현하나.</strong> <code>AIEPostPipeliner</code>는 register allocation 뒤에 도는 pipeliner다. 할당이 정한 물리 레지스터를 그대로 두면 반의존과 출력 의존이 반복 사이의 edge로 남아, 예제 6.4의 b → a ⟨0, 1⟩처럼 II를 묶을 수 있다(7.6.3절). <a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEPostPipeliner.cpp#L1942"><code>PostPipeliner::schedule</code></a>은 크기 II의 modulo scoreboard를 만들고, II가 RecMII보다 작으면 바로 실패하고, 그렇지 않으면 <code>tryApproaches</code>를 부른다<cite data-ref="llvm-aie-snapshot" data-loc="AIEPostPipeliner.cpp · PostPipeliner::schedule"></cite>.</p>
+      <p id="passage-impl-aie--c1b308d2fe0817f4" data-passage="impl-aie"><strong>어디를 읽나.</strong> <code>tryApproaches</code>는 우선순위 조합의 표를 차례로 시도하는 휴리스틱들을 먼저 돌리고, 모두 실패했을 때 II가 TargetII와 같을 때만 solver를 부른다. 주석은 TargetII를 "이 II에 닿으려고 시간을 더 써도 된다는 사용자의 허락"이라 부르며, 값은 숨은 옵션 <code>-aie-postpipeliner-target-ii</code>나 루프 metadata에서 온다<cite data-ref="llvm-aie-snapshot" data-loc="AIEPostPipeliner.cpp · tryApproaches L1845–1858, L205–212"></cite>. solver 목록은 <code>LLVM_WITH_Z3</code>로 빌드했을 때만 Z3 solver를 담고, 아니면 비어 있다<cite data-ref="llvm-aie-snapshot" data-loc="AIESWPSolver.cpp · getSolvers"></cite>.</p>
+
+            </details>
+      <h3 data-passage="impl-showdown" id="impl-showdown"><span class="sec">6.8.4</span>최적과 heuristic의 비교</h3>
+      <p id="passage-impl-showdown--1a8517d27ec6bb74" data-passage="impl-showdown">작은 II가 프로그램 전체의 더 빠른 실행을 보장하지는 않는다. Ruttenberg 외는 순차 발행 슈퍼스칼라인 MIPS R8000에서, MIPSpro의 휴리스틱과 스케줄·레지스터 할당을 함께 정수 계획으로 푸는 방법을 비교했다<cite data-ref="ruttenberg1996" data-loc="§2.1, §4.5"></cite>.</p>
+      <p id="passage-impl-showdown--cd1466efb14f1367" data-passage="impl-showdown">정수 계획이 더 나은 II를 찾은 경우는 드물었다. 벤치마크의 성능 기하평균은 MIPSpro의 휴리스틱 쪽이 8% 높았다(저자 보고)<cite data-ref="ruttenberg1996" data-loc="1절, 4.5절"></cite>. 저자들은 그 차이의 큰 부분을 정수 계획 모델이 다루지 않은 R8000 메모리 시스템의 동적 효과로 설명한다(14.7.4절).</p>
+
+      <h2 data-passage="pitfalls" id="pitfalls">흔한 오해와 함정</h2>
+      <ol class="pitfalls">
+        <li id="passage-pitfalls--ff788900b3925f77" data-passage="pitfalls"><span class="claim">오해: II = MII는 언제나 달성된다.</span> MII는 자원과 의존을 따로 본 하한이다. 예제 6.4는 ResMII 2, RecMII 2이지만 두 제약이 함께 두 덧셈을 같은 residue로 몰아 II = 3이 최소다.</li>
+        <li id="passage-pitfalls--f6d7992188399df9" data-passage="pitfalls"><span class="claim">오해: 작은 II는 루프의 최소 완료 시간을 보장한다.</span> II는 정상 상태에서 반복을 시작하는 간격이다. 전체 완료 시간에는 처음과 끝에서 파이프라인을 채우고 비우는 시간도 들어간다. 같은 bank의 예제 루프에서 N = 12의 펼친 list 스케줄은 24 cycle, II = 2인 modulo 스케줄은 (12 − 1) × 2 + 8 = 30 cycle이다.</li>
+        <li id="passage-pitfalls--16eaf9512b165dad" data-passage="pitfalls"><span class="claim">오해: 누산기를 늘리면 언제나 빨라진다.</span> II가 RecMII에 묶일 때만 그렇다. dot 루프는 LD가 ResMII 2를 정하므로 누산기를 나누어도 II가 2 아래로 내려가지 않는다(예제 6.9). 부동소수점이면 결과도 바뀐다(예제 6.10).</li>
+        <li id="passage-pitfalls--08e1efc36e2427b7" data-passage="pitfalls"><span class="claim">오해: 탐색이 실패하면 그 II는 불가능하다.</span> 위젯에서 stage 상한을 4로 두면 II = 1의 탐색 범위는 [0, 3]이다. A는 cycle 5 이후여야 하므로 이 범위에는 해가 없다. II = 2에서는 [0, 7]로 넓어져 배치할 수 있다. stage 상한이 탐색용이라면 이를 늘려 II = 1도 찾을 수 있다. 기계가 그 상한을 요구한다면 II = 1인 시간표는 쓸 수 없다. 위젯이 보고하는 상태 가운데 <code>no_solution_in_window</code>는 지정한 범위에 해가 없다는 뜻이고, <code>budget_exhausted</code>는 검사 도중 예산을 다 썼다는 뜻이다.</li>
+      </ol>
+
+      <p id="passage-pitfalls--b4e028ade6f52dcf" data-passage="pitfalls">이 장의 계산을 커널 전체에 적용하는 흐름은 <a href="apA-walkthrough.html">부록 A의 종단간 워크스루</a>에서 이어진다. 분기가 있는 영역으로 넓힐 때의 제약은 <a href="ch08-regions.html">8장</a>에서 다룬다.</p>
+      <h2 data-passage="summary" id="summary">요약</h2>
+      <ul>
+        <li id="passage-summary--be77da84b557c4a3" data-passage="summary">software pipelining은 연속한 반복을 겹쳐 실행하는 변환이고, modulo scheduling은 반복 하나의 스케줄 s와 시작 간격 II를 정해 반복 k의 v를 s(v) + k·II에 발행한다.</li>
+        <li id="passage-summary--a8149c6c7d0e04f7" data-passage="summary">(s, II)가 모든 반복 수에서 합법인 것은 의존 조건 s(v) − s(u) ≥ ℓ − d·II와, 예약표를 residue II개로 접은 MRT가 용량을 넘지 않는 것과 동치다.</li>
+        <li id="passage-summary--08ed7aae1cceb0d8" data-passage="summary">II는 ResMII = max ⌈D(r)/c(r)⌉와 RecMII = max<sub>C : D(C) &gt; 0</sub> ⌈L(C)/D(C)⌉ 이상이다(D(C) = 0인 순환의 L(C) ≤ 0을 전제한다). RecMII는 의존만 볼 때 정확하지만, 자원과 의존을 함께 지키려면 MII보다 큰 II가 필요할 수 있다.</li>
+        <li id="passage-summary--169a1b6d41e67b33" data-passage="summary">단순한 배치는 순서에 민감하다. IMS는 강제 배치와 축출, 예산으로, SMS는 순환을 먼저 놓고 이웃 쪽으로 배치하는 순서로 이를 다루며, SMS는 수명도 줄인다.</li>
+        <li id="passage-summary--1c69e29592cd0877" data-passage="summary">N ≥ 1이면 완료 시간은 (N − 1)·II + len이다. 코드 생성은 prologue·kernel·epilogue를 만들고, 겹친 반복의 레지스터 이름과 반복 수가 짧을 때의 진입 경로를 처리한다.</li>
+        <li id="passage-summary--5b58c6b9112d213c" data-passage="summary">누산기 나누기는 반복 의존 하한을 낮출 수 있다. 여러 반복을 새 본체에 묶으면 정수 II의 올림 비용을 줄일 수 있다. 부동소수점 덧셈의 결합 순서를 바꾸려면 허용이 필요하다.</li>
+        <li id="passage-summary--201639496bec2ce9" data-passage="summary">LLVM과 GCC는 SMS 계열이고 하한 계산, 배치, 코드 생성을 나누어 둔다. Peano는 heuristic 뒤에 사용자가 지정한 II에서만 solver를 쓴다.</li>
+      </ul>
+
+      <h2 data-passage="notes" id="notes">장 노트</h2>
+      <div class="notes">
+        <p id="passage-notes--068c4f9eadedf0ac" data-passage="notes">software pipelining의 이론과 코드 생성은 Aho·Lam·Sethi·Ullman <em>Compilers</em> 2판의 10.5절을 따른다<cite data-ref="aho2006" data-loc="10.5절"></cite>. 같은 주제를 Cooper·Torczon 2판 12.5절과 Muchnick 17.4절에서도 읽을 수 있다<cite data-ref="cooper2011" data-loc="12.5절"></cite><cite data-ref="muchnick1997" data-loc="17.4절"></cite>.</p>
+        <p id="passage-notes--212400e658c9989c" data-passage="notes">기법별 개관은 Allan 외<cite data-ref="allan1995" data-loc="초록; software pipelining 개관"></cite>, IMS의 배치 규칙은 Rau<cite data-ref="rau1994" data-loc="§3 (MICRO-27 판)"></cite>, SMS의 순서와 배치 창은 Llosa 외를 참고한다<cite data-ref="llosa1996" data-loc="초록; §4.2–4.3"></cite>.</p>
+        <p id="passage-notes--e3f89951b58e34db" data-passage="notes">역사. modulo scheduling의 틀은 Rau·Glaeser(MICRO-14, 1981)에서 시작했고<cite data-ref="rau1981" data-loc="초록"></cite>, Lam(PLDI 1988)이 Warp 컴파일러에서 MVE와 함께 실용화했다<cite data-ref="lam1988" data-loc="software pipelining과 modulo variable expansion 절"></cite>. Cydrome의 Cydra 5는 rotating register와 predicate로 반복 겹치기를 하드웨어가 돕게 했고<cite data-ref="dehnert1989" data-loc="초록; pp. 26–38"></cite>, 그 컴파일러의 레지스터 할당과 kernel-only 코드는 Rau 외의 PLDI 1992 논문과 그 전체판에 정리되어 있다<cite data-ref="rau1992"></cite><cite data-ref="rau1992tr"></cite>. 최적 방법과 heuristic의 비교는 Ruttenberg 외를 따랐다<cite data-ref="ruttenberg1996"></cite>. IA-64의 회전과 br.ctop은 Intel의 설계 문서를<cite data-ref="itanium-sdm"></cite>, SPLOOP는 TI의 CPU 문서와 컴파일러 문서를 따랐다<cite data-ref="ti-spru732"></cite><cite data-ref="ti-sprui04"></cite>.</p>
+        <p id="passage-notes--aacd7518b019cc17" data-passage="notes">더 읽을 곳. 이전 판 <a href="05-modulo.html">5장</a>에는 같은 주제의 다른 설명이 있다.</p>
+        <details class="impl"><summary data-passage="notes" id="source-lines">소스 위치: 본문에서 인용한 함수와 줄 번호</summary>
+          <p id="passage-notes--dee02451b6e50254" data-passage="notes">본문은 함수 이름으로만 가리키고, 줄 번호는 여기에 모았다. 모두 장 노트에 적은 고정 snapshot 기준이며, 링크가 있는 항목은 해당 줄로 바로 간다.</p>
+          <div class="tbl-wrap"><table>
+            <thead><tr><th>절</th><th>대상</th><th>파일 · 줄</th></tr></thead>
+            <tbody>
+            <tr><td data-passage="notes">6.8.1</td><td id="passage-notes--899724728525afc0" data-passage="notes"><code>SwingSchedulerDAG::schedule</code></td><td id="passage-notes--ce975cf72976827d" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachinePipeliner.cpp#L899">MachinePipeliner.cpp L899</a></td></tr>
+            <tr><td data-passage="notes">6.8.1</td><td id="passage-notes--61d1245105cdf301" data-passage="notes"><code>calculateResMII</code></td><td id="passage-notes--10573240dda76808" data-passage="notes">MachinePipeliner.cpp L2052</td></tr>
+            <tr><td data-passage="notes">6.8.1</td><td id="passage-notes--acb307d4fcc431e0" data-passage="notes"><code>calculateRecMII</code></td><td id="passage-notes--3fb9907d57b331a7" data-passage="notes">MachinePipeliner.cpp L2064</td></tr>
+            <tr><td data-passage="notes">6.8.1</td><td id="passage-notes--32a7b1b49d431e2e" data-passage="notes"><code>computeNodeOrder</code></td><td id="passage-notes--040c9a362398e57a" data-passage="notes">MachinePipeliner.cpp L2733</td></tr>
+            <tr><td data-passage="notes">6.8.1</td><td id="passage-notes--cfb6e3c0d864ddc4" data-passage="notes"><code>schedulePipeline</code></td><td id="passage-notes--9efbd13ea6d85c62" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachinePipeliner.cpp#L2906">MachinePipeliner.cpp L2906</a></td></tr>
+            <tr><td data-passage="notes">6.8.1</td><td id="passage-notes--383d1d4971cb5ce6" data-passage="notes"><code>schedulePipeline</code>의 배치 창 규칙</td><td id="passage-notes--bbde2ae4359af76e" data-passage="notes">MachinePipeliner.cpp L2945–2969</td></tr>
+            <tr><td data-passage="notes">6.8.1</td><td id="passage-notes--869e4b06752665ae" data-passage="notes"><code>calculateRecMII</code>의 거리 처리</td><td id="passage-notes--6fdc4e184fa0d896" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachinePipeliner.cpp#L2058-L2081">MachinePipeliner.cpp L2058–2081</a></td></tr>
+            <tr><td data-passage="notes">6.8.1</td><td id="passage-notes--fdcafcc288702f2c" data-passage="notes"><code>useDFAforSMS</code> 검사</td><td id="passage-notes--f5ae129642eaf667" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachinePipeliner.cpp#L440-L446">MachinePipeliner.cpp L440–446</a></td></tr>
+            <tr><td data-passage="notes">6.8.2</td><td id="passage-notes--d0663dbae8e0b1b7" data-passage="notes"><code>modulo-sched.cc</code> 머리 주석</td><td id="passage-notes--a7b937460bed5675" data-passage="notes"><a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/modulo-sched.cc#L50-L96">modulo-sched.cc L50–96</a></td></tr>
+            <tr><td data-passage="notes">6.8.2</td><td id="passage-notes--11976376a8e03e4b" data-passage="notes"><code>sms_order_nodes</code></td><td id="passage-notes--e458ac20eb7552e1" data-passage="notes">modulo-sched.cc L2506</td></tr>
+            <tr><td data-passage="notes">6.8.2</td><td id="passage-notes--1aaaf7da858e9292" data-passage="notes"><code>sms_schedule_by_order</code></td><td id="passage-notes--2f22a66266de7ac6" data-passage="notes">modulo-sched.cc L2149</td></tr>
+            <tr><td data-passage="notes">6.8.2</td><td id="passage-notes--a382f3ec1d267c2e" data-passage="notes"><code>get_sched_window</code></td><td id="passage-notes--457c92c369d085e7" data-passage="notes">modulo-sched.cc L1871</td></tr>
+            <tr><td data-passage="notes">6.8.2</td><td id="passage-notes--653f8100b6df8121" data-passage="notes"><code>generate_prolog_epilog</code></td><td id="passage-notes--a9fdef251261d26f" data-passage="notes">modulo-sched.cc L1143</td></tr>
+            <tr><td data-passage="notes">6.8.2</td><td id="passage-notes--c521d1344c537f28" data-passage="notes"><code>schedule_reg_moves</code></td><td id="passage-notes--36067877dcf2f3cb" data-passage="notes">modulo-sched.cc L686</td></tr>
+            <tr><td data-passage="notes">6.8.2</td><td id="passage-notes--a5293559096aa69e" data-passage="notes"><code>res_MII</code></td><td id="passage-notes--99fec0a1e827d825" data-passage="notes">modulo-sched.cc L441</td></tr>
+            <tr><td data-passage="notes">6.8.2</td><td id="passage-notes--2903dcdd4e0190c7" data-passage="notes"><code>get_sched_window</code> 앞의 배치 창 주석</td><td id="passage-notes--1af281dd70abfc38" data-passage="notes">modulo-sched.cc L1815–1828</td></tr>
+            <tr><td data-passage="notes">6.8.2</td><td id="passage-notes--e606bc340653df19" data-passage="notes"><code>sms_schedule</code>의 반복 수 검사</td><td id="passage-notes--4d39fae52b43deb6" data-passage="notes">modulo-sched.cc L1660–1666, L1739</td></tr>
+            <tr><td data-passage="notes">6.8.3</td><td id="passage-notes--fc40e62e60be7099" data-passage="notes"><code>PostPipeliner::schedule</code></td><td id="passage-notes--fa29e6149dd85a91" data-passage="notes"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEPostPipeliner.cpp#L1942">AIEPostPipeliner.cpp L1942</a></td></tr>
+            <tr><td data-passage="notes">6.8.3</td><td id="passage-notes--5b922fac51998841" data-passage="notes"><code>tryApproaches</code></td><td id="passage-notes--7ce0b2b9584a29de" data-passage="notes">AIEPostPipeliner.cpp L1772</td></tr>
+            <tr><td data-passage="notes">6.8.3</td><td id="passage-notes--364800e248de2892" data-passage="notes"><code>tryApproaches</code>의 solver 호출 조건</td><td id="passage-notes--d8985be3b7bdc7be" data-passage="notes"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEPostPipeliner.cpp#L1845-L1858">AIEPostPipeliner.cpp L1845–1858</a></td></tr>
+            <tr><td data-passage="notes">6.8.3</td><td id="passage-notes--66d82958a28c6bb7" data-passage="notes">solver 목록(<code>LLVM_WITH_Z3</code>)</td><td id="passage-notes--9ef58b79ea25533b" data-passage="notes"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIESWPSolver.cpp#L51-L59">AIESWPSolver.cpp L51–59</a></td></tr>
+            <tr><td data-passage="notes">6.8.3</td><td id="passage-notes--2aece87e38eab038" data-passage="notes"><code>applySolver</code>의 재검사</td><td id="passage-notes--b0c434ad3ca5e90f" data-passage="notes"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEPostPipeliner.cpp#L1911-L1939">AIEPostPipeliner.cpp L1911–1939</a></td></tr>
+            <tr><td data-passage="notes">6.8.3</td><td id="passage-notes--9542ab4e6a94b21c" data-passage="notes"><code>hasSufficientMinTripCount</code></td><td id="passage-notes--8abb06afb659fe94" data-passage="notes">AIEPostPipeliner.cpp L2045</td></tr>
+            </tbody>
+          </table></div>
+        </details>
+      </div>
+
+      <h2 data-passage="references" id="references">참고문헌</h2>
+      <div class="bibliography"></div>
+
+      <h2 data-passage="exercises" id="exercises">연습문제</h2>
+      <ol class="chapter-exercises">
+        <li id="passage-exercises--c21051c2f4c7966e" data-passage="exercises"><span class="stars">★</span>예제 루프를 II = 2, s = {L: 0, M: 2, A: 5, S: 6}으로 두면 N = 10의 완료 시간은 얼마인가? II = 1과 비교하라.
+          <details><summary>답</summary><p id="passage-exercises--258a06a1cd79ccc2" data-passage="exercises">len = 6 + 1 = 7이므로 T(10) = 9 × 2 + 7 = 25다. II = 1이면 9 + 7 = 16이다.</p></details></li>
+        <li id="passage-exercises--cf9df9657aef829c" data-passage="exercises"><span class="stars">★</span>자원을 5 cycle 점유하는 연산 하나(용량 1)를 II = 4로 둘 수 있는가? 점유 2인 연산을 II = 3, s = 2로 두면 어떤 residue를 쓰는가?
+          <details><summary>답</summary><p id="passage-exercises--df5b6a28673cea2b" data-passage="exercises">점유 5, II = 4이면 s와 무관하게 한 residue에 두 번 접히므로 불가능하고, ResMII가 이미 5다. 점유 2, II = 3, s = 2이면 cycle 2, 3, 곧 residue 2와 0을 한 번씩 쓰므로 합법이다.</p></details></li>
+        <li id="passage-exercises--efca1ca0a776cbae" data-passage="exercises"><span class="stars">★★</span>예제 6.4의 루프에서 반의존 b → a를 이름 바꾸기로 없애면(4장 정의 4.2) RecMII와 II는 어떻게 되는가? 그 대가는 무엇인가?</li>
+        <li id="passage-exercises--3c2d694640c0be9c" data-passage="exercises"><span class="stars">★★</span>IMS가 후보 cycle을 Estart부터 II개만 보는 것으로 충분한 이유를, 같은 residue를 더 늦게 쓰는 배치와 비교해 설명하라. 이 논리가 깨지는 경우가 있는가?
+          <details><summary>답</summary><p id="passage-exercises--fd9649fb55b5a8d5" data-passage="exercises">t와 t + II는 MRT의 같은 residue를 쓰므로 자원 면에서 같은 선택이다. 자원만 보면 이 논리는 깨지지 않는다. 배치된 후행과의 의존 때문에 늦은 cycle이 금지되는 경우에는 이른 쪽만 가능하고, 그 반대(이른 쪽이 의존으로 금지)는 Estart의 정의상 생기지 않는다. 깨지는 것은 아직 배치되지 않은 선행이 있을 때다. 나중에 놓일 선행 u는 s(u) ≤ s(v) − ℓ(u, v) + d(u, v)·II를 지켜야 하므로, v를 늦게 놓을수록 u의 자리가 넓어져 t + II가 더 나은 선택일 수 있다. IMS는 이것을 미리 따지지 않고, 나중에 u를 놓을 때 (D<sub>II</sub>)가 깨지면 v를 축출해 처리한다.</p></details></li>
+        <li id="passage-exercises--7287836c22a576b9" data-passage="exercises"><span class="stars">★★</span>같은 bank의 예제 루프를 N = 5로 kernel-only 코드로 실행할 때 표 6.3과 같은 표를 만들고, 완료 시간이 성질 6.3과 같은지 확인하라.</li>
+        <li id="passage-exercises--65f164c02addca18" data-passage="exercises"><span class="stars">★★★</span>정리 6.1과 6.2를 합쳐도 예제 6.4의 II = 3을 설명하지 못한다. residue와 의존을 함께 쓰는 하한을 하나 만들어 예제 6.4에 적용하라.</li>
+        <li id="passage-exercises--7b9d82f2871e41f4" data-passage="exercises"><span class="stars">★★★</span>L(C) = 5, D(C) = 3인 순환 C 하나뿐인 루프가 있다. 본체를 U번 펼쳐 modulo 스케줄할 때 원래 반복당 II가 5/3에 가장 가까워지는 가장 작은 U와 그때의 II를 구하고, 성질 6.4에 대응하는 순환 쪽 주장을 증명하라.</li>
+      </ol>
+
+      <h2 data-passage="solutions" id="solutions">연습 문제 풀이</h2>
+      <div class="solutions">
+        <h3>연습 문제 6.1</h3>
+        <p id="passage-solutions--37e5f5dd5f8aaeb4" data-passage="solutions">stage는 ⌊0/2⌋ = 0, ⌊2/2⌋ = 1, ⌊5/2⌋ = 2, ⌊6/2⌋ = 3이고 SC = 4다. residue는 L 0, M 0, A 1, S 0이므로 issue 줄은 residue 0에 3개(L, M, S), residue 1에 1개(A)다. 4 이하이므로 합법이다. bank0(L)과 bank1(S)은 서로 다른 자원이라 residue 0에 함께 있어도 된다. stage 상한을 4로 둔 창 제한 탐색이 찾는 것이 이 스케줄이다(흔한 오해와 함정).</p>
+        <h3>연습 문제 6.2</h3>
+        <p id="passage-solutions--0bde19237684861e" data-passage="solutions">순환 a → b → c → a는 L = 6, D = 2로 3, self-loop b → b는 ⌈3/1⌉ = 3이다. RecMII = 3이다.</p>
+        <h3>연습 문제 6.3</h3>
+        <p id="passage-solutions--943ae917a6fd39f3" data-passage="solutions">축출 없이 s = {L: 0, M: 2, A: 5, S: 7}에 도착한다. 높이는 L이 2 + 3 + 1 + 1 = 7, M이 5, A가 2, S가 1이므로 L, M, A, S 순서로 배치한다.</p>
+        <p id="passage-solutions--f058af6ef0d4c2fa" data-passage="solutions">L, M, A는 각각 가장 이른 시각 0, 2, 5에 들어간다. S가 처음 검사하는 cycle 6은 residue 0인데 L이 그 칸의 bank0을 쓴다. 다음 후보인 cycle 7의 residue 1이 비어 있어 S를 거기에 놓는다.</p>
+        <h3>연습 문제 6.4</h3>
+        <p id="passage-solutions--66df0963c92bace4" data-passage="solutions">값 Lz의 끝은 두 배치 모두 b = max(s(Lz) + 2, 5) + 1 = 6이다. 시작은 Lz를 1에 둘 때 발행 계약 1, LEQ 2, EQ 3이고, 3에 둘 때 발행 계약 3, LEQ 4, EQ 5다. 수명은 각각 5, 4, 3에서 3, 2, 1로 모두 2씩 줄어든다.</p>
+        <h3>연습 문제 6.5</h3>
+        <p id="passage-solutions--70b4722b86976b0d" data-passage="solutions">kernel은 N + SC − 1 = 5번 실행되어 5 × 2 = 10 cycle이 걸린다. 성질 6.3의 T(2) = 1 × 2 + 8 = 10과 같다. 표준 prologue는 SC − 1 = 3개 반복을 시작하므로 N = 2에서는 반복 하나를 너무 많이 시작한다. 원래 루프로 가거나, 두 번째 반복을 시작한 뒤 앞서 시작한 반복만 마무리하는 epilogue로 분기해야 한다.</p>
+        <h3>연습 문제 6.6</h3>
+        <p id="passage-solutions--111e030bfb5b55d3" data-passage="solutions">LD가 하나면 ResMII = 2다. K = 2부터 RecMII가 2 이하가 되고, 예제 6.9의 배치가 II = 2를 달성한다. LD가 둘이면 ResMII = 1이고, RecMII를 1로 낮추려면 K ≥ 4가 필요하다. K = 4에서는 두 load를 모두 0에 놓고 M을 2, A를 5에 두어 II = 1을 얻는다. 같은 누산기의 다음 갱신은 4 cycle 뒤다. 부분합 K개에 레지스터가 필요하며 루프 뒤에 덧셈 K − 1개가 붙는다.</p>
+      </div>
+      <details data-passage="solutions" class="formal-notes" id="formal-notes">
+        <summary>선택 읽기 · 형식 증명 자료</summary>
+        <p id="passage-solutions--3331e97ded7bc827" data-passage="solutions">본문의 정의와 계산을 증명 보조기 Lean 4로 확인하는 자료다. VLIW를 공부하는 데 이 자료나 Lean 지식은 필요하지 않다. 형식화된 명세와 증명까지 확인하려는 독자를 위해 원본의 파일과 정리 이름을 모았다.</p>
+        <div class="aside"><span class="head">software pipelining</span>
+        <p id="passage-solutions--1f305c98febacc1d" data-passage="solutions">이 절은 Lean 저장소 <code>vliw-lean</code>의 <code>Vliw/Ch06/Pipelining.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--a26851d4f676f8f6" data-passage="solutions">정의 6.1의 "반복이 겹친다"는 <code>Overlaps</code>다. <code>expand_overlaps_iff</code>는 modulo 스케줄에서 겹침 여부가 반복 번호와 무관하게 반복 하나의 모양으로 정해짐을 보인다.</li>
+          <li id="passage-solutions--9ee964ed0f8349f4" data-passage="solutions">예제 6.1의 7, 2.5, 1.5와 그림 6.1의 stage 수 7, 32개 연산, 14 cycle은 <code>Vliw/Ch06/Examples.lean</code>에서 컴파일러가 다시 계산한다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">modulo 스케줄의 합법성</span>
+        <p id="passage-solutions--45231a7be446b266" data-passage="solutions">이 절은 <code>Vliw/Ch06/ModSched.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--aa0b2487bfdd0e88" data-passage="solutions">정의 6.2는 반복 몸체 <code>LoopBody</code>, 펼친 스케줄 <code>expand</code>, 그리고 <code>stage</code>, <code>row</code>, <code>stageCount</code>다. 정의 6.3은 <code>mrt</code>다.</li>
+          <li id="passage-solutions--1cc371417511831f" data-passage="solutions">조건 (DII)와 (RII)는 <code>DepII</code>와 <code>ResII</code>, 둘을 합친 것이 <code>ModLegal</code>이고 판정 함수와의 일치는 <code>modCheck_iff</code>다.</li>
+          <li id="passage-solutions--3049e3021e7ee1c0" data-passage="solutions">성질 6.1은 <code>modulo_legal_iff</code>다. 새 합법성을 정의하지 않고, 반복을 N번 펼친 4장의 그래프가 모든 N ≥ 1에서 합법인 것이 (DII)와 (RII)가 성립하는 것과 같다고 증명한다. <code>unrollN_legal_ch2</code>가 이를 2장의 합법성으로 옮긴다.</li>
+          <li id="passage-solutions--0b7d83d36e5d8e1c" data-passage="solutions"><code>axpy_legal_of_modLegal</code>는 예제 루프에서 2장의 "겹친 스케줄은 모든 N에서 합법"을 modulo 스케줄 하나의 검사에서 다시 얻는다.</li>
+          <li id="passage-solutions--48378517ffca540c" data-passage="solutions">예제 6.2의 MRT, 예제 6.3의 곱셈기 점유, 연습 문제 6.1은 <code>Examples.lean</code>에 있다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">시작 간격의 하한</span>
+        <p id="passage-solutions--13601df24c2accb4" data-passage="solutions">이 절은 <code>Vliw/Ch06/Bounds.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--6882af671ffefc52" data-passage="solutions">정리 6.1은 <code>resMII</code>와 <code>resMII_le</code>다. 정리 6.2는 <code>recurrence_bound</code>이고, 거리 0인 양의 순환이 있으면 modulo 스케줄이 없다는 것은 <code>no_modSched_of_zero_cycle</code>이다.</li>
+          <li id="passage-solutions--710e57fca05406e5" data-passage="solutions">성질 6.2는 <code>bfCheck_iff</code>다. |V|번 완화하는 검사가 "양의 순환이 없다"와 정확히 같음을 양방향으로 증명한다. 가정은 edge의 양 끝이 몸체의 연산이라는 것이다.</li>
+          <li id="passage-solutions--f79b6f7205f8430f" data-passage="solutions"><code>recMII</code>는 순환을 나열하지 않고 이 검사로 계산한다. <code>recMII_spec</code>은 그 값이 본문의 정의, 곧 순환에 대한 ⌈L/D⌉의 최댓값과 같음을 보인다.</li>
+          <li id="passage-solutions--c67e2cf021b2688a" data-passage="solutions"><code>mii_le</code>는 합법인 모든 modulo 스케줄에서 MII ≤ II임을 보인다. 예제 6.4에서 II = 2가 어떤 s로도 불가능하다는 것은 <code>ex64_no_II2</code>다.</li>
+          <li id="passage-solutions--d5e602a8b7f58e8e" data-passage="solutions">표 6.1의 다섯 행은 <code>Examples.lean</code>에 있다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">알고리즘 6.1</span>
+        <p id="passage-solutions--02714698077407f4" data-passage="solutions">이 절은 <code>Vliw/Ch06/IMS.lean</code>에 있다. 알고리즘 6.1은 실제로 실행되는 함수 <code>ims</code>다.</p>
+        <ul>
+          <li id="passage-solutions--04fccda233cc20c7" data-passage="solutions"><code>ims_legal</code>은 <code>ims</code>가 스케줄을 돌려주면 그것이 합법이고 II ≥ MII임을 증명한다. 예산 안에 찾지 못하면 결과가 없다.</li>
+          <li id="passage-solutions--2a428b16315b5bfb" data-passage="solutions"><code>imsTrace</code>는 배치마다 고른 cycle과 쫓겨난 연산을 기록한다. 예제 6.6의 과정과 예제 6.4의 II = 2에서 예산이 바닥나는 과정을 <code>Examples.lean</code>에서 이것으로 확인한다.</li>
+          <li id="passage-solutions--9a85da700d53ab27" data-passage="solutions">예제 6.5의 단순한 방법은 <code>naiveSched</code>이고 <code>naiveSched_legal</code>이 합법성을 보인다.</li>
+          <li id="passage-solutions--bf193e036c81ea1a" data-passage="solutions">후보를 II개만 보면 되는 이유는 <code>pmrt_set_add_II</code>다. 연산을 t + II에 놓은 MRT는 t에 놓은 것과 같다.</li>
+          <li id="passage-solutions--51f05eec3fe67771" data-passage="solutions">쫓아낼 "자원이 충돌하는 연산"은 Lean에서 넘친 MRT 칸을 쓰는 다른 연산 모두로 정했고, 본문의 과정은 그대로 나온다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">Swing modulo scheduling</span>
+        <p id="passage-solutions--f18cc297922e3fc6" data-passage="solutions">이 절은 <code>Vliw/Ch06/Swing.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--b54af2b96f4993a5" data-passage="solutions">배치는 <code>sms</code>이고 <code>sms_legal</code>이 결과의 합법성을 증명한다.</li>
+          <li id="passage-solutions--4951da5e4f0b41ba" data-passage="solutions">순서는 <code>swingOrder</code>다. 본문은 순서가 만족할 목표만 말하므로 이 함수는 그 목표에 맞춘 단순한 구성이다. 이 순서가 실제로 보장하는 것은 <code>Vliw/Ch06/SwingOrder.lean</code>에 있다. 순서는 연산의 순열이고(<code>swingOrder_perm</code>), 순환 위의 연산이 모두 앞에 온다(<code>swingOrder_recurrenceFirst</code>). 순환이 없고 모든 edge의 ℓ − d·II가 1 이상인 본체에서는 놓일 때 선행과 후행이 둘 다 이미 놓여 있는 연산이 없다(<code>swingOrder_bothSided_nil</code>). 순환이 있으면 그런 연산은 순환 위에만 생긴다는 것을 세 가정 아래에서 증명했다(<code>swingOrder_bothSided_onCycle</code>). "순환마다 하나만"과 "⌈L(C)/D(C)⌉가 가장 큰 순환부터"는 이 단순한 순서에서는 성립하지 않고, 반례가 같은 파일에 있다. 예제 6.5의 [M, A, X]와 예제 6.7의 순서는 그대로 나온다.</li>
+          <li id="passage-solutions--068f4e44d6603bf1" data-passage="solutions">수명은 <code>lifetime</code>으로 적고, <code>lifetime_shift</code>는 발행을 δ cycle 늦추면 수명이 δ cycle 줄어든다는 예제 6.7의 관찰을 일반 명제로 증명한다.</li>
+          <li id="passage-solutions--64ec6bb6f8d32c6f" data-passage="solutions">예제 6.7과 연습 문제 6.4의 수명은 <code>Examples.lean</code>에 있다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">코드 생성</span>
+        <p id="passage-solutions--5d676d459cd2aced" data-passage="solutions">이 절은 <code>Vliw/Ch06/CodeGen.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--fc6cbc304cc03a8c" data-passage="solutions">성질 6.3은 <code>completion_time</code>이다. 몸체에 연산이 하나 이상 있을 때 T(N) = (N − 1)·II + len이다.</li>
+          <li id="passage-solutions--bb01e6ba7d92de34" data-passage="solutions">prologue, kernel, epilogue를 이어 붙인 코드가 cycle t에 발행하는 연산은 <code>bundleAt</code>이고, <code>mem_bundleAt</code>는 그것이 정확히 modulo 스케줄의 연산임을 증명한다. 이 정리는 N ≥ SC − 1에서 성립한다. N = SC − 1이면 kernel이 0번 돈다.</li>
+          <li id="passage-solutions--e735d0e96ef01abf" data-passage="solutions"><code>prologueOps_add_epilogueOps</code>는 prologue와 epilogue의 연산 수가 합쳐서 (SC − 1)·|V|임을 보인다. kernel 실행 횟수 <code>kernelCount</code>는 정수로 적어 음수를 표현한다.</li>
+          <li id="passage-solutions--e07dc8c735222652" data-passage="solutions">6.6.1절의 복사본 수는 <code>mveFactor</code>다. 6.6.2절의 kernel-only 코드는 <code>ctopRuns_eq</code>와 <code>mem_kernelOnlyAt</code>가 다룬다. kernel은 N + SC − 1번 실행되고 stage j는 j ≤ e &lt; j + N일 때 켜진다.</li>
+          <li id="passage-solutions--4520bb3954c41c90" data-passage="solutions">예제 6.8의 11, 13, 28과 표 6.3의 여섯 행은 <code>Examples.lean</code>에 있다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">하한을 낮추는 변환</span>
+        <p id="passage-solutions--97ad16b762f57546" data-passage="solutions">이 절은 <code>Vliw/Ch06/Transform.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--3e7793ea8b269dca" data-passage="solutions">누산기 나누기는 <code>splitAcc</code>이고 <code>splitAcc_cycle_bound</code>가 하한 ⌈ℓ/(K·d)⌉를 준다.</li>
+          <li id="passage-solutions--17f64df299e91ff4" data-passage="solutions">wrap-around 덧셈에서는 나눈 합이 순차 합과 같다(<code>splitSum_eq_wrapSum</code>). 예제 6.10의 binary32 반올림은 정수 값 위에서 <code>roundB32</code>로 적어, 순차 합 1과 두 누산기 합 2를 확인한다.</li>
+          <li id="passage-solutions--9f84bee2290addf8" data-passage="solutions">성질 6.4는 <code>resMII_unrollBy_ge</code>와 <code>resMII_unrollBy_eq</code>다. 펼친 몸체는 <code>LoopBody.unrollBy</code>다. 순환 쪽의 같은 주장은 <code>Vliw/Ch06/Unroll.lean</code>에 있다. <code>depII_unrollBy_iff</code>는 U번 펼친 본체의 의존만 본 스케줄이 II에서 있는 것이, 모든 순환 C에서 U·L(C) ≤ II·D(C)인 것과 같음을 보인다. 그래서 펼친 본체의 RecMII는 순환마다의 ⌈U·L/D⌉ 가운데 가장 큰 값이다(<code>recMII_unrollBy_ge</code>, <code>recMII_unrollBy_attained</code>). 장 끝 ★★★ 문제의 답은 U = 3, II = 5다.</li>
+          <li id="passage-solutions--5a284319b6ea3e8d" data-passage="solutions">예제 6.9와 연습 문제 6.6은 <code>Examples.lean</code>에 있다.</li>
+        </ul>
+      </div>
+      </details>
+    
+    <section class="reader-tools" id="reader-tools" aria-label="함께 읽기" data-repo="https://github.com/Maokami/vliw-compiler-book-public">
+      <h2>함께 읽기</h2>
+      <p>문장을 선택하거나 문단을 지정해 링크와 인용문을 복사할 수 있습니다.</p>
+      <button type="button" id="choose-passage" aria-pressed="false" hidden>문단 고르기</button>
+      <a href="https://github.com/Maokami/vliw-compiler-book-public/discussions">질문·토론</a>
+      <a href="https://github.com/Maokami/vliw-compiler-book-public/issues">수정 제안과 처리 상태</a>
+      <a href="reader-guide.html">이용 안내</a>
+      <small>원고 리비전 <code title="76933671f1b8ea76f4538c73a38dd5d4045189b3">7693367</code></small>
+    </section>
+    </article>
+  </main>
+</div>
+<script src="assets/refs.js"></script>
+<script src="assets/cite-index.js"></script>
+<script src="assets/course.js"></script>
+<script src="assets/engine-core.js"></script>
+<script src="assets/engine-accel.js"></script>
+<script src="assets/w-core.js"></script>
+<script src="assets/w-accel.js"></script>
+</body>
+</html>

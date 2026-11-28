@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VLIW 컴파일러 · 차례와 읽는 법</title>
+<link rel="stylesheet" href="assets/course.css">
+<link rel="stylesheet" href="assets/w-core.css">
+<link rel="stylesheet" href="assets/w-accel.css">
+<meta name="book-source-commit" content="76933671f1b8ea76f4538c73a38dd5d4045189b3"></head>
+<body>
+<div class="layout">
+  <aside class="sidebar" aria-label="목차"></aside>
+  <button class="menu-btn" type="button" aria-label="목차 열기">☰ 목차</button>
+  <main>
+    <article class="content book">
+      <div class="chapter-no">머리말</div>
+      <h1>VLIW 컴파일러: 기계 모델에서 분기·루프·가속기까지</h1>
+
+      <p>이 책은 VLIW 기계의 컴파일러를 처음 공부하는 컴파일러 개발자를 위해 썼다. 대상 기계는 DSP와 임베디드 VLIW, EPIC, 그리고 DMA·벡터·텐서 엔진을 가진 가속기의 VLIW 코어다. 독자가 IR, basic block, 컴파일러 pass를 안다고 가정하고, 명령 스케줄링과 VLIW는 처음부터 설명한다.</p>
+      <p>이론의 뼈대는 이 분야의 검증된 교과서와 개관 논문에서 가져왔다. 각 장은 그 이론을 정의와 성질, 예제로 세운 뒤, 마지막 절에서 현재의 공개 구현이 그 이론을 실제로 어떻게 구현하는지 보인다. 1장부터 7장까지는 루프 하나를 실행 예제로 끝까지 쓰고, 8–11장은 이 루프에 조건문, 메모리 의존, 나뉜 레지스터 파일, ISA의 제약을 더한다. 12–14장은 DMA·텐서·벡터 엔진이 있는 타일 파이프라인을 실행 예제로 쓴다.</p>
+
+      <h2 id="architecture-history">프로세서 설계의 흐름</h2>
+      <p>프로세서 설계는 코드 밀도와 실행 속도, 전력과 병렬성을 함께 다뤄 왔다. 그림 0.1은 시대별로 어떤 선택을 했고 어떤 과제가 남았는지를 비교한다. 한 행이 다음 행으로 교체되었다는 뜻은 아니다. 예를 들어 오늘날의 x86 CPU는 복잡한 명령어 집합, 비순차 superscalar 실행, 멀티코어를 함께 쓴다.</p>
+      <figure class="diagram processor-history">
+        <div class="diagram-scroll" role="region" aria-label="프로세서 역사 연표. 좌우로 스크롤할 수 있습니다." tabindex="0">
+        <svg viewBox="0 0 1280 1360" role="img" aria-labelledby="processor-history-title processor-history-desc" style="min-width:1060px">
+        <title id="processor-history-title">프로세서 설계의 흐름: 시기, 특징, 등장 배경과 남은 과제</title>
+        <desc id="processor-history-desc">1960년대의 복잡한 명령어 집합부터 RISC, VLIW, 비순차 superscalar, EPIC, 멀티코어, 범용 GPU와 NPU까지 여덟 흐름을 비교한다. 시기는 대표 제품이나 연구가 나타난 때이며 최초 발명 시기나 앞 기술을 대체한 순서가 아니다. 그림 아래에서 같은 내용을 글로 펼쳐 읽을 수 있다.</desc>
+        <g font-family="inherit" fill="var(--ink)">
+        <text x="12" y="30" font-size="19" font-weight="700">시기</text>
+        <text x="165" y="30" font-size="19" font-weight="700">설계와 대표 사례</text>
+        <text x="400" y="30" font-size="19" font-weight="700">특징</text>
+        <text x="685" y="30" font-size="19" font-weight="700">등장 배경</text>
+        <text x="975" y="30" font-size="19" font-weight="700">남은 과제</text>
+        <line x1="140" y1="58" x2="140" y2="1302" stroke="var(--line-2)" stroke-width="2"/>
+        <circle cx="140" cy="116" r="5" fill="var(--line-2)"/>
+        <text x="12" y="108" font-size="16">1960–70년대</text>
+        <rect x="155" y="54" width="220" height="140" rx="11" fill="var(--surface-2)" stroke="var(--line-2)"/>
+        <text x="169" y="89" font-size="18" font-weight="700">복잡한 명령어 집합</text>
+        <text x="169" y="123" font-size="15">훗날 CISC로 분류</text>
+        <text x="169" y="147" font-size="15">System/360 · VAX · x86</text>
+        <rect x="390" y="54" width="270" height="140" rx="11" fill="var(--def-bg)" stroke="var(--def)" stroke-opacity=".55"/>
+        <text x="404" y="95" font-size="17">메모리 피연산자와 복합 명령</text>
+        <text x="404" y="122" font-size="17">명령 길이·실행 방식은</text>
+        <text x="404" y="149" font-size="17">명령어 집합마다 다름</text>
+        <rect x="675" y="54" width="270" height="140" rx="11" fill="var(--key-bg)" stroke="var(--key)" stroke-opacity=".55"/>
+        <text x="689" y="95" font-size="17">비싼 메모리를 아끼는 코드 밀도</text>
+        <text x="689" y="122" font-size="17">상위 언어 구현과</text>
+        <text x="689" y="149" font-size="17">기종 사이의 소프트웨어 호환</text>
+        <rect x="965" y="54" width="270" height="140" rx="11" fill="var(--warn-bg)" stroke="var(--warn)" stroke-opacity=".55"/>
+        <text x="979" y="95" font-size="17">복잡한 해독·실행 제어의 부담</text>
+        <text x="979" y="122" font-size="17">명령어 집합의 복잡성이</text>
+        <text x="979" y="149" font-size="17">성능을 보장하지는 않음</text>
+        <circle cx="140" cy="274" r="5" fill="var(--line-2)"/>
+        <text x="12" y="266" font-size="16">1980년대</text>
+        <rect x="155" y="212" width="220" height="140" rx="11" fill="var(--surface-2)" stroke="var(--line-2)"/>
+        <text x="169" y="247" font-size="18" font-weight="700">RISC · 파이프라인</text>
+        <text x="169" y="281" font-size="15">Berkeley RISC · MIPS</text><text x="169" y="305" font-size="15">ARM</text>
+        <rect x="390" y="212" width="270" height="140" rx="11" fill="var(--def-bg)" stroke="var(--def)" stroke-opacity=".55"/>
+        <text x="404" y="253" font-size="17">단순하고 규칙적인 명령 중심</text>
+        <text x="404" y="280" font-size="17">load/store 구조</text>
+        <text x="404" y="307" font-size="17">연산을 파이프라인으로 겹침</text>
+        <rect x="675" y="212" width="270" height="140" rx="11" fill="var(--key-bg)" stroke="var(--key)" stroke-opacity=".55"/>
+        <text x="689" y="253" font-size="17">자주 쓰는 연산의 실행을 빠르게</text>
+        <text x="689" y="280" font-size="17">제어 회로를 단순하게 만들고</text>
+        <text x="689" y="307" font-size="17">컴파일러의 역할을 넓힘</text>
+        <rect x="965" y="212" width="270" height="140" rx="11" fill="var(--warn-bg)" stroke="var(--warn)" stroke-opacity=".55"/>
+        <text x="979" y="253" font-size="17">단일 발행은 cycle당 한 명령</text>
+        <text x="979" y="280" font-size="17">IPC ≤ 1은 이 경우의 한계이며</text>
+        <text x="979" y="307" font-size="17">RISC 전체의 한계는 아님</text>
+        <circle cx="140" cy="432" r="5" fill="var(--src)"/>
+        <text x="12" y="424" font-size="16">1980년대</text>
+        <rect x="155" y="370" width="220" height="140" rx="11" fill="var(--src-bg)" stroke="var(--src)"/>
+        <text x="169" y="405" font-size="18" font-weight="700">VLIW</text>
+        <text x="169" y="439" font-size="15">Multiflow TRACE</text>
+        <text x="169" y="463" font-size="15">Cydra 5</text>
+        <rect x="390" y="370" width="270" height="140" rx="11" fill="var(--def-bg)" stroke="var(--def)" stroke-opacity=".55"/>
+        <text x="404" y="411" font-size="17">컴파일러가 병렬 연산을 묶음</text>
+        <text x="404" y="438" font-size="17">명령어 안에 여러 slot</text>
+        <text x="404" y="465" font-size="17">고전형: SW가 의존 검사</text>
+        <rect x="675" y="370" width="270" height="140" rx="11" fill="var(--key-bg)" stroke="var(--key)" stroke-opacity=".55"/>
+        <text x="689" y="411" font-size="17">한 cycle에 여러 연산을 발행</text>
+        <text x="689" y="438" font-size="17">병렬성을 찾는 일을 미리 해서</text>
+        <text x="689" y="465" font-size="17">하드웨어의 발행 회로를 단순화</text>
+        <rect x="965" y="370" width="270" height="140" rx="11" fill="var(--warn-bg)" stroke="var(--warn)" stroke-opacity=".55"/>
+        <text x="979" y="411" font-size="17">지연·자원 모델에 맞는 코드 필요</text>
+        <text x="979" y="438" font-size="17">빈 slot과 코드 크기</text>
+        <text x="979" y="465" font-size="17">기종 간 바이너리 호환의 부담</text>
+        <circle cx="140" cy="590" r="5" fill="var(--line-2)"/>
+        <text x="12" y="582" font-size="16">1990년대</text>
+        <rect x="155" y="528" width="220" height="140" rx="11" fill="var(--surface-2)" stroke="var(--line-2)"/>
+        <text x="169" y="563" font-size="18" font-weight="700">비순차 superscalar</text>
+        <text x="169" y="597" font-size="15">Pentium Pro (1995)</text>
+        <rect x="390" y="528" width="270" height="140" rx="11" fill="var(--def-bg)" stroke="var(--def)" stroke-opacity=".55"/>
+        <text x="404" y="569" font-size="17">준비된 연산부터 실행</text>
+        <text x="404" y="596" font-size="17">레지스터 이름 바꾸기</text>
+        <text x="404" y="623" font-size="17">명령의 완료 순서를 관리</text>
+        <rect x="675" y="528" width="270" height="140" rx="11" fill="var(--key-bg)" stroke="var(--key)" stroke-opacity=".55"/>
+        <text x="689" y="569" font-size="17">기존 순차 프로그램을 유지하며</text>
+        <text x="689" y="596" font-size="17">실행 중에 드러나는 병렬성과</text>
+        <text x="689" y="623" font-size="17">가변 지연을 하드웨어가 처리</text>
+        <rect x="965" y="528" width="270" height="140" rx="11" fill="var(--warn-bg)" stroke="var(--warn)" stroke-opacity=".55"/>
+        <text x="979" y="569" font-size="17">넓은 탐색 창·발행 폭의 비용</text>
+        <text x="979" y="596" font-size="17">선택·의존 검사·상태 관리</text>
+        <text x="979" y="623" font-size="17">전력과 프로그램 의존의 제약</text>
+        <circle cx="140" cy="748" r="5" fill="var(--line-2)"/>
+        <text x="12" y="740" font-size="16">2001년</text>
+        <rect x="155" y="686" width="220" height="140" rx="11" fill="var(--surface-2)" stroke="var(--line-2)"/>
+        <text x="169" y="721" font-size="18" font-weight="700">EPIC · IA-64</text>
+        <text x="169" y="755" font-size="15">Intel · HP Itanium</text>
+        <rect x="390" y="686" width="270" height="140" rx="11" fill="var(--def-bg)" stroke="var(--def)" stroke-opacity=".55"/>
+        <text x="404" y="727" font-size="17">병렬 실행 묶음을 명시</text>
+        <text x="404" y="754" font-size="17">술어 실행과 투기 지원</text>
+        <text x="404" y="781" font-size="17">큰 레지스터 파일</text>
+        <rect x="675" y="686" width="270" height="140" rx="11" fill="var(--key-bg)" stroke="var(--key)" stroke-opacity=".55"/>
+        <text x="689" y="727" font-size="17">컴파일러가 넓게 분석한 결과를</text>
+        <text x="689" y="754" font-size="17">명령어로 전달해</text>
+        <text x="689" y="781" font-size="17">범용 CPU의 병렬 실행에 활용</text>
+        <rect x="965" y="686" width="270" height="140" rx="11" fill="var(--warn-bg)" stroke="var(--warn)" stroke-opacity=".55"/>
+        <text x="979" y="727" font-size="17">스케줄과 메모리 동작의 차이</text>
+        <text x="979" y="754" font-size="17">컴파일러·코드 크기의 부담</text>
+        <text x="979" y="781" font-size="17">새 ISA의 호환성과 생태계</text>
+        <circle cx="140" cy="906" r="5" fill="var(--line-2)"/>
+        <text x="12" y="898" font-size="16">2000년대 중반</text>
+        <rect x="155" y="844" width="220" height="140" rx="11" fill="var(--surface-2)" stroke="var(--line-2)"/>
+        <text x="169" y="879" font-size="18" font-weight="700">멀티코어 CPU</text>
+        <text x="169" y="913" font-size="15">Athlon 64 X2 (2005)</text>
+        <text x="169" y="937" font-size="15">Core 2 Duo (2006)</text>
+        <rect x="390" y="844" width="270" height="140" rx="11" fill="var(--def-bg)" stroke="var(--def)" stroke-opacity=".55"/>
+        <text x="404" y="885" font-size="17">한 칩에 여러 CPU 코어</text>
+        <text x="404" y="912" font-size="17">스레드 수준 병렬성 (TLP)</text>
+        <text x="404" y="939" font-size="17">공유 메모리와 캐시 일관성</text>
+        <rect x="675" y="844" width="270" height="140" rx="11" fill="var(--key-bg)" stroke="var(--key)" stroke-opacity=".55"/>
+        <text x="689" y="885" font-size="17">주파수·단일 코어의 전력 한계</text>
+        <text x="689" y="912" font-size="17">여러 작업을 동시에 실행해</text>
+        <text x="689" y="939" font-size="17">칩 전체의 처리량을 높임</text>
+        <rect x="965" y="844" width="270" height="140" rx="11" fill="var(--warn-bg)" stroke="var(--warn)" stroke-opacity=".55"/>
+        <text x="979" y="885" font-size="17">소프트웨어에 병렬 작업이 필요</text>
+        <text x="979" y="912" font-size="17">직렬 부분·통신·메모리 경합이</text>
+        <text x="979" y="939" font-size="17">코어 수에 따른 확장을 제한</text>
+        <circle cx="140" cy="1064" r="5" fill="var(--line-2)"/>
+        <text x="12" y="1056" font-size="16">2006년 이후</text>
+        <rect x="155" y="1002" width="220" height="140" rx="11" fill="var(--surface-2)" stroke="var(--line-2)"/>
+        <text x="169" y="1037" font-size="18" font-weight="700">범용 GPU · SIMT</text>
+        <text x="169" y="1071" font-size="15">CUDA · GPU computing</text>
+        <rect x="390" y="1002" width="270" height="140" rx="11" fill="var(--def-bg)" stroke="var(--def)" stroke-opacity=".55"/>
+        <text x="404" y="1043" font-size="17">warp 단위로 스레드를 실행</text>
+        <text x="404" y="1070" font-size="17">많은 스레드로 지연을 가림</text>
+        <text x="404" y="1097" font-size="17">넓은 메모리 대역폭</text>
+        <rect x="675" y="1002" width="270" height="140" rx="11" fill="var(--key-bg)" stroke="var(--key)" stroke-opacity=".55"/>
+        <text x="689" y="1043" font-size="17">그래픽용 병렬 처리 능력을</text>
+        <text x="689" y="1070" font-size="17">과학 계산과 다른 데이터 병렬</text>
+        <text x="689" y="1097" font-size="17">문제에도 사용</text>
+        <rect x="965" y="1002" width="270" height="140" rx="11" fill="var(--warn-bg)" stroke="var(--warn)" stroke-opacity=".55"/>
+        <text x="979" y="1043" font-size="17">분기와 메모리 접근 패턴에 민감</text>
+        <text x="979" y="1070" font-size="17">전송·동기화 비용</text>
+        <text x="979" y="1097" font-size="17">작업에 맞는 병렬화가 필요</text>
+        <circle cx="140" cy="1222" r="5" fill="var(--src)"/>
+        <text x="12" y="1214" font-size="16">2010년대</text>
+        <text x="12" y="1237" font-size="16">중반 이후</text>
+        <rect x="155" y="1160" width="220" height="140" rx="11" fill="var(--src-bg)" stroke="var(--src)"/>
+        <text x="169" y="1195" font-size="18" font-weight="700">도메인 특화 NPU</text>
+        <text x="169" y="1229" font-size="15">TPU: 2015년 운용</text>
+        <text x="169" y="1253" font-size="15">2017년 논문 공개</text>
+        <rect x="390" y="1160" width="270" height="140" rx="11" fill="var(--def-bg)" stroke="var(--def)" stroke-opacity=".55"/>
+        <text x="404" y="1201" font-size="17">행렬·텐서 연산에 특화</text>
+        <text x="404" y="1228" font-size="17">예: MAC 배열·낮은 정밀도</text>
+        <text x="404" y="1255" font-size="17">SW 관리 메모리와 데이터 이동</text>
+        <rect x="675" y="1160" width="270" height="140" rx="11" fill="var(--key-bg)" stroke="var(--key)" stroke-opacity=".55"/>
+        <text x="689" y="1201" font-size="17">신경망 연산량과 전력 요구 증가</text>
+        <text x="689" y="1228" font-size="17">자주 쓰는 연산·데이터 흐름에</text>
+        <text x="689" y="1255" font-size="17">하드웨어 자원을 집중</text>
+        <rect x="965" y="1160" width="270" height="140" rx="11" fill="var(--warn-bg)" stroke="var(--warn)" stroke-opacity=".55"/>
+        <text x="979" y="1201" font-size="17">연산·모델이 바뀔 때의 유연성</text>
+        <text x="979" y="1228" font-size="17">컴파일러와 런타임의 부담</text>
+        <text x="979" y="1255" font-size="17">메모리·데이터 이동의 제약</text>
+        </g>
+        </svg>
+        </div>
+        <p class="diagram-hint">그림을 좌우로 움직이거나, 아래의 「연표를 글로 읽기」를 펼쳐 읽을 수 있다.</p>
+        <figcaption>그림 0.1 프로세서 설계의 시기·특징·등장 배경·남은 과제. 시기는 대표 제품·논문이 등장한 때나 확산기를 가리키며, 기술의 최초 발명 시기는 아니다. 독자 DStheG가 제공한 도식의 구성을 바탕으로 설명과 연도를 보완했다.</figcaption>
+      </figure>
+      <details class="processor-history-text"><summary>연표를 글로 읽기 · 시대별 특징과 한계</summary><ol>
+        <li><h3>1960–70년대 · 복잡한 명령어 집합</h3>
+          <p class="history-examples">훗날 CISC로 분류 · System/360 · VAX · x86</p><dl>
+          <dt>특징</dt><dd>메모리 피연산자와 복합 명령을 지원한다. 명령 길이와 실행 방식은 명령어 집합마다 다르다.</dd>
+          <dt>등장 배경</dt><dd>메모리를 아끼는 코드 밀도, 상위 언어 구현, 기종 사이의 소프트웨어 호환을 추구했다.</dd>
+          <dt>남은 과제</dt><dd>명령 해독과 실행 제어가 복잡해진다. 명령어 집합이 복잡하다고 성능이 높아지는 것은 아니다.</dd>
+        </dl><p class="history-evidence">근거 <cite data-ref="ibm360-history patterson1980 intel-history"></cite></p></li>
+        <li><h3>1980년대 · RISC · 파이프라인</h3>
+          <p class="history-examples">Berkeley RISC · MIPS · ARM</p><dl>
+          <dt>특징</dt><dd>단순하고 규칙적인 명령과 load/store 구조를 사용하며, 연산을 파이프라인으로 겹친다.</dd>
+          <dt>등장 배경</dt><dd>자주 쓰는 연산의 실행을 빠르게 하고, 제어 회로를 단순화하며 컴파일러의 역할을 넓혔다.</dd>
+          <dt>남은 과제</dt><dd>단일 발행 기계는 cycle당 최대 한 명령을 발행한다. IPC ≤ 1은 이 경우의 한계이며 RISC 전체의 한계가 아니다.</dd>
+        </dl><p class="history-evidence">근거 <cite data-ref="patterson1980 hennessy1983"></cite></p></li>
+        <li><h3>1980년대 · VLIW</h3>
+          <p class="history-examples">Multiflow TRACE · Cydra 5</p><dl>
+          <dt>특징</dt><dd>컴파일러가 병렬 연산을 여러 slot에 묶는다. 고전적인 VLIW에서는 의존성 검사도 주로 소프트웨어가 맡는다.</dd>
+          <dt>등장 배경</dt><dd>한 cycle에 여러 연산을 발행하되, 병렬성을 찾는 일을 미리 해서 하드웨어의 발행 회로를 단순하게 한다.</dd>
+          <dt>남은 과제</dt><dd>지연·자원 모델에 맞는 코드가 필요하다. 빈 slot과 코드 크기, 기종 간 바이너리 호환도 과제다.</dd>
+        </dl><p class="history-evidence">근거 <cite data-ref="colwell1987 dehnert1989 rau1993"></cite></p></li>
+        <li><h3>1990년대 · 비순차 superscalar</h3>
+          <p class="history-examples">Pentium Pro (1995)</p><dl>
+          <dt>특징</dt><dd>준비된 연산부터 실행하고 레지스터 이름 바꾸기를 사용하며, 명령의 완료 순서를 관리한다.</dd>
+          <dt>등장 배경</dt><dd>기존 순차 프로그램을 유지하면서 실행 중에 드러나는 병렬성과 가변 지연을 하드웨어가 처리한다.</dd>
+          <dt>남은 과제</dt><dd>탐색 창과 발행 폭이 넓어질수록 선택·의존 검사·상태 관리의 비용이 커진다. 전력과 프로그램의 병렬성도 성능을 제한한다.</dd>
+        </dl><p class="history-evidence">근거 <cite data-ref="intel-history rau1993"></cite></p></li>
+        <li><h3>2001년 · EPIC · IA-64</h3>
+          <p class="history-examples">Intel · HP Itanium</p><dl>
+          <dt>특징</dt><dd>병렬 실행 묶음을 명시하고, 술어 실행·투기와 큰 레지스터 파일을 지원한다.</dd>
+          <dt>등장 배경</dt><dd>컴파일러가 넓게 분석한 결과를 명령어로 전달해 명시적 병렬성을 범용 CPU에 적용하려 했다.</dd>
+          <dt>남은 과제</dt><dd>스케줄과 실제 메모리 동작의 차이, 컴파일러와 코드 크기의 부담, 새 ISA의 호환성과 생태계가 과제였다.</dd>
+        </dl><p class="history-evidence">근거 <cite data-ref="schlansker2000 intel-history"></cite></p></li>
+        <li><h3>2000년대 중반 · 멀티코어 CPU</h3>
+          <p class="history-examples">Athlon 64 X2 (2005) · Core 2 Duo (2006)</p><dl>
+          <dt>특징</dt><dd>한 칩에 여러 CPU 코어를 두고 스레드 수준 병렬성(TLP)을 활용한다. 공유 메모리와 캐시 일관성을 관리한다.</dd>
+          <dt>등장 배경</dt><dd>주파수와 단일 코어의 전력 한계에 대응하며, 여러 작업을 동시에 실행해 칩 전체의 처리량을 높인다.</dd>
+          <dt>남은 과제</dt><dd>소프트웨어에 병렬 작업이 있어야 한다. 직렬 부분과 통신·메모리 경합이 코어 수에 따른 성능 확장을 제한한다.</dd>
+        </dl><p class="history-evidence">근거 <cite data-ref="amd-x2-history intel-history hennessy2017"></cite></p></li>
+        <li><h3>2006년 이후 · 범용 GPU · SIMT</h3>
+          <p class="history-examples">CUDA · GPU computing</p><dl>
+          <dt>특징</dt><dd>warp 단위로 스레드를 실행하고 많은 스레드로 지연을 가린다. 넓은 메모리 대역폭을 활용한다.</dd>
+          <dt>등장 배경</dt><dd>그래픽용 병렬 처리 능력을 과학 계산을 비롯한 다른 데이터 병렬 문제에도 사용한다.</dd>
+          <dt>남은 과제</dt><dd>분기와 메모리 접근 패턴에 민감하며 전송·동기화 비용이 든다. 작업에 맞는 병렬화가 필요하다.</dd>
+        </dl><p class="history-evidence">근거 <cite data-ref="nvidia-cuda-history"></cite></p></li>
+        <li><h3>2010년대 중반 이후 · 도메인 특화 NPU</h3>
+          <p class="history-examples">TPU: 2015년 운용 · 2017년 논문 공개</p><dl>
+          <dt>특징</dt><dd>행렬·텐서 연산에 특화한다. TPU의 MAC 배열과 낮은 정밀도, 소프트웨어 관리 메모리가 한 예다.</dd>
+          <dt>등장 배경</dt><dd>신경망의 연산량과 전력 요구에 대응해 자주 쓰는 연산과 데이터 흐름에 하드웨어 자원을 집중한다.</dd>
+          <dt>남은 과제</dt><dd>연산·모델이 바뀔 때의 유연성, 컴파일러·런타임의 부담, 메모리와 데이터 이동이 과제다.</dd>
+        </dl><p class="history-evidence">근거 <cite data-ref="jouppi2017-tpu"></cite></p></li>
+      </ol><div class="bibliography"></div></details>
+      <p>VLIW와 EPIC은 병렬성을 컴파일러가 미리 드러내는 쪽에 무게를 두었다. 이 생각은 일부 가속기의 제어 코어와 정적 스케줄링에서도 쓰인다. NPU가 모두 VLIW인 것은 아니며, 전용 연산 배열의 구조와 그 배열을 제어하는 코어의 명령어 구조도 구별해야 한다.</p>
+
+      <span id="architecture-map" aria-hidden="true"></span>
+
+      <h2 id="toc">차례</h2>
+      <div class="roadmap">
+        <div class="stage">
+          <h3>제1부 · 기계</h3>
+          <ol>
+            <li><a href="ch01-ilp.html">명령 수준 병렬성과 VLIW</a> <span>— ILP의 정의, 병렬성을 찾고 전달하는 세 방식, VLIW 명령어, 정적 스케줄링의 전제</span></li>
+            <li><a href="ch02-machine.html">기계 모델: 지연·점유·예약표</a> <span>— 지연과 점유, 예약표와 금지 거리, 스케줄의 합법성, 자원 하한</span></li>
+            <li><a href="ch03-contract.html">하드웨어와 컴파일러의 계약</a> <span>— 노출 파이프라인과 interlock, stall의 의미, EQ·LEQ 모델, 명령어 인코딩</span></li>
+          </ol>
+        </div>
+        <div class="stage">
+          <h3>제2부 · 블록과 루프</h3>
+          <ol start="4">
+            <li><a href="ch04-deps.html">의존성 그래프</a> <span>— 명령어 선택, 의존의 종류와 edge 지연, alias, 경로 하한, 반복 사이의 의존</span></li>
+            <li><a href="ch05-list.html">List scheduling</a> <span>— basic block 스케줄링 문제, list scheduling과 우선순위, 자원 자동기계, 최적이 아닌 경우</span></li>
+            <li><a href="ch06-modulo.html">Modulo scheduling</a> <span>— software pipelining, ResMII·RecMII, 반복 modulo 스케줄링, 코드 생성</span></li>
+            <li><a href="ch07-registers.html">레지스터와 값의 수명</a> <span>— 세 가지 수명 계약, MaxLive와 할당, 단계 순서 문제, 회전 레지스터</span></li>
+          </ol>
+        </div>
+        <div class="stage">
+          <h3>제3부 · 일반 VLIW 확장</h3>
+          <ol start="8">
+            <li><a href="ch08-regions.html">분기를 넘는 스케줄링</a> <span>— 지배와 코드 이동, 실행 빈도(profile)와 trace 선택, superblock, hyperblock, 투기와 예외</span></li>
+            <li><a href="ch09-loops.html">루프 변환과 메모리 의존</a> <span>— 실행 중 겹침 검사와 loop versioning, 데이터 투기, unroll-and-jam, 반복 간 중복 load 제거, back-substitution</span></li>
+            <li><a href="ch10-clusters.html">클러스터 VLIW</a> <span>— 클러스터 배정, 클러스터 사이의 경로와 이동 연산, 배정과 스케줄의 결합</span></li>
+            <li><a href="ch11-isa.html">ISA 지원: 분기·루프 제어·명령어 선택·코드 크기·세대 호환</a> <span>— 같은 kernel에서 비교하는 ISA 지원의 다섯 비용</span></li>
+          </ol>
+        </div>
+        <div class="stage">
+          <h3>제4부 · 가속기</h3>
+          <ol start="12">
+            <li><a href="ch12-tiles.html">타일 파이프라인과 버퍼</a> <span>— 작업 단위의 modulo 스케줄, 두 종류의 edge, 버퍼 수, 최적성 증명</span></li>
+            <li><a href="ch13-async.html">가변 지연·완료 flag·정적 블록</a> <span>— 완료 신호, flag로 시작하는 정적 블록, 유한 큐와 진행성</span></li>
+          </ol>
+        </div>
+        <div class="stage">
+          <h3>제5부 · 신뢰와 현재</h3>
+          <ol start="14">
+            <li><a href="ch14-trust.html">검증과 최적성</a> <span>— 검사기의 분리, translation validation, 하한과 정확한 탐색</span></li>
+            <li><a href="ch15-sota.html">공개 구현과 연구 지도</a> <span>— 스케줄러 코드를 읽는 법, 구현 지도, 연구 지도, 열린 문제</span></li>
+          </ol>
+        </div>
+        <div class="stage">
+          <h3>부록</h3>
+          <ol type="A">
+            <li value="1"><a href="apA-walkthrough.html">커널 하나를 끝까지</a> <span>— 예제 ISA의 선택·시간표·물리 이름·코드 크기 계산</span></li>
+            <li value="2"><a href="apB-hexagon.html">종합 실습: C에서 Hexagon packet까지</a> <span>— 공개 LLVM toolchain의 실제 출력으로 선택·스케줄·할당·packet과 검사기 확인</span></li>
+          </ol>
+        </div>
+      </div>
+
+      <h2 id="sources">이 책이 기대는 자료</h2>
+      <p>표 0.1은 장마다 이론의 기준으로 삼은 자료와, "실제 구현" 절에서 다루는 공개 구현이다. 본문을 읽다가 더 깊이 들어가고 싶으면 이 표의 자료를 장 노트의 안내에 따라 읽으면 된다.</p>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 0.1 장별 기준 자료와 실제 구현</caption>
+        <thead><tr><th>장</th><th>이론의 기준</th><th>실제 구현</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>Rau·Fisher 1993 개관 논문; Fisher·Faraboschi·Young 2005, 2장; Hennessy·Patterson 3장·부록 H</td><td>TPU v2·v3, AMD AI Engine, Hexagon</td></tr>
+          <tr><td>2</td><td>Aho 외 <em>Compilers</em> 2판 10.1–10.2절; Kogge 1981</td><td>LLVM TableGen machine model, GCC 파이프라인 설명, Peano hazard 검사</td></tr>
+          <tr><td>3</td><td>HPL-PD 명세(Kathail·Schlansker·Rau); Schlansker·Rau 2000(EPIC)</td><td>TI C6000, Kalray KVX, Hexagon, TPU</td></tr>
+          <tr><td>4</td><td><em>Compilers</em> 10.2절; Allen·Kennedy 2장; Cooper·Torczon</td><td>LLVM <code>ScheduleDAGInstrs</code>, GCC <code>sched-deps</code></td></tr>
+          <tr><td>5</td><td><em>Compilers</em> 10.3절; Cooper·Torczon; Muchnick 17장; Müller 1993, Proebsting·Fraser 1994, Bala·Rubin 1995</td><td>LLVM <code>MachineScheduler</code>·<code>DFAPacketizer</code>, Hexagon, GCC haifa, Peano</td></tr>
+          <tr><td>6</td><td><em>Compilers</em> 10.5절; Allan 외 1995 개관; Lam 1988; Rau 1994; Llosa 외 1996</td><td>LLVM <code>MachinePipeliner</code>, GCC SMS, Peano post-RA pipeliner와 solver</td></tr>
+          <tr><td>7</td><td>Rau 외 1992; HPL-PD; Goodman·Hsu 1988; Castañeda Lozano·Schulte 2019 개관</td><td>LLVM 레지스터 압력 추적, Unison</td></tr>
+          <tr><td>8</td><td>Fisher 1981; Chang·Hwu 1988; Hwu 외 1993; Mahlke 외 1992; Ferrante 외 1987; <em>Compilers</em> 10.4절·10.2절; Fisher·Faraboschi·Young 8장; Hennessy·Patterson 부록 H</td><td>GCC <code>tracer</code>·<code>sched-rgn</code>·<code>sel-sched</code>, LLVM <code>HexagonEarlyIfConv</code>·<code>TailDuplication</code>·<code>MachineBlockPlacement</code>, CompCert superblock 검사기</td></tr>
+          <tr><td>9</td><td>Allan 외 1995 개관; Rau·Fisher 1993; Hennessy·Patterson 부록 H</td><td>LLVM <code>LoopUnrollAndJam</code>·<code>LoopVersioning</code>·<code>LoopAccessAnalysis</code>·<code>MachinePipeliner</code>, GCC ia64 투기</td></tr>
+          <tr><td>10</td><td>Fisher·Faraboschi·Young 4장·8장·부록 A; Ellis 1986; Özer 외 1998; Nystrom·Eichenberger 1998</td><td>GCC c6x의 side 배정, TI C6000 cross path, VEX</td></tr>
+          <tr><td>11</td><td>3·6·7장의 계약과 HPL-PD §3.2·§11</td><td>LLVM HardwareLoops·HexagonHardwareLoops, Hexagon V73, TI SPLOOP, TPU 세대 호환</td></tr>
+          <tr><td>12</td><td>Smith 1982(decoupled access/execute); Moreau 외 VTA</td><td>MLIR-AIR·MLIR-AIE, TPU DMA, Groq TSP</td></tr>
+          <tr><td>13</td><td>VTA dependency queue; TPU sync flag; Piezo</td><td>MLIR-AIE lock, MLIR-AIR token</td></tr>
+          <tr><td>14</td><td>Castañeda Lozano·Schulte 2019; Wilken 외 2000; Ruttenberg 외 1996; Six·Boulmé·Monniaux 2020</td><td>Unison, Peano solver, CompCert KVX</td></tr>
+          <tr><td>15</td><td>앞 장 종합; Halide·Exo 2·Filament·TauLang 등</td><td>읽기 계획</td></tr>
+          <tr><td>부록 A</td><td>4·6·7장과 3.5절의 정의; ISA 선택의 상세 근거는 11.1절(선택 읽기)</td><td>없음(예제 ISA로 구성한 계산)</td></tr>
+          <tr><td>부록 B</td><td>15.1절의 읽는 법, 6·7·14장</td><td>LLVM 21.1.8 Hexagon v60의 실제 출력</td></tr>
+        </tbody>
+      </table></div>
+      <p>처음 한 권을 고른다면 VLIW 쪽은 Fisher·Faraboschi·Young의 <em>Embedded Computing: A VLIW Approach to Architecture, Compilers and Tools</em>(2005)를, 스케줄링 쪽은 Aho·Lam·Sethi·Ullman의 <em>Compilers</em> 2판 10장 "Instruction-Level Parallelism"을 권한다. 앞의 것은 VLIW를 만든 사람들이 쓴 교과서이고, 뒤의 것은 이 책의 2·4·5장(기계 모델, basic block 스케줄링), 8장(전역 스케줄링), 6장(software pipelining)에 해당하는 흐름을 정식으로 다룬다. 개관 논문으로는 Rau·Fisher(1993)와 Allan 외의 "Software Pipelining"(ACM Computing Surveys, 1995), 최적화 쪽은 Castañeda Lozano·Schulte의 개관(ACM Computing Surveys, 2019)이 좋다.</p>
+
+      <h2 id="how">읽는 법</h2>
+      <ul>
+        <li>1–2장은 모든 장의 기초다. 2장의 정의와 기호(σ, ℓ, ρ, 조건 (D)·(R))를 이후 모든 장이 그대로 쓴다.</li>
+        <li>일반 VLIW 컴파일러가 목적이면 1–11장을 순서대로 읽고 14장, 15장으로 간다. 14장의 예제 14.3과 14.6절은 12–13장의 타일 예제를 쓰므로 건너뛰어도 된다.</li>
+        <li>가속기 컴파일러가 목적이면 1–7장 뒤에 12–14장과 15장을 읽는다. 12–13장은 1–7장만 전제하며, 8–11장은 필요한 주제만 골라 읽는다.</li>
+        <li>아키텍처를 검토하는 목적이면 1 → 2 → 3 → 6 → 10 → 11 → 12 → 13 → 14장, 연구 동향이 목적이면 2 → 6 → 7 → 14 → 15장을 권한다.</li>
+        <li><a href="apA-walkthrough.html">부록 A</a>는 예제 기계에서 한 커널의 결정을 끝까지 계산한다. 7장까지 읽으면 A.2절의 결과 표에서 계산을 시작할 수 있고, ISA 선택과 분기 제어의 근거는 11장의 선택 읽기로 연결한다. <a href="apB-hexagon.html">부록 B</a>는 공개 LLVM toolchain의 실제 출력으로 같은 종류의 결정을 따라가며, 6·7장과 14.2절, 15.1절을 쓰므로 15.1절까지 읽은 뒤에 본다. <a href="glossary.html">용어집</a>은 English 용어와 본문의 정의 위치를 함께 찾는 데 쓴다.</li>
+        <li>컴파일러 개발자는 4장의 <a href="ch04-deps.html#ir-contract">IR과 패스의 계약</a>, 7장의 <a href="ch07-registers.html#operand-constraints">피연산자 제약</a>, 14장의 <a href="ch14-trust.html#regression-workflow">실패 조건과 검사 선택</a>를 연결해 읽는다. <a href="apB-hexagon.html">부록 B의 종합 실습</a>에서 C부터 최종 packet까지 값을 추적하고, MIR을 의도적으로 손상해 검사기가 거부하는지 확인한다.</li>
+        <li>각 장은 개요와 핵심 질문으로 시작해, 번호 붙은 정의·성질·예제·그림으로 진행한다. "곁가지"는 건너뛰어도 흐름이 끊기지 않는다.</li>
+        <li>본문 중간의 연습 문제는 장 끝에 풀이가 있다. 장 끝 연습문제는 ★부터 ★★★까지 난이도를 표시했다.</li>
+        <li>"실습"의 위젯은 본문의 기계와 예제를 브라우저에서 그대로 실행한다. 인터넷 연결 없이 동작하며, 시간표와 검사 결과를 본문의 식·표와 비교할 수 있다.</li>
+        <li>각 장 끝의 접힌 "선택 읽기 · 형식 증명 자료"에는 증명 보조기 Lean 4의 파일과 정리 이름을 모았다. VLIW를 공부할 때는 읽지 않아도 된다.</li>
+      </ul>
+
+      <h2 id="previous">이전 판에 관하여</h2>
+      <p>사이드바 맨 아래의 "이전 판"은 같은 주제를 강의 노트 형식으로 먼저 쓴 13개 장이다. 이 책의 숫자와 출처 일부는 그 판에서 검증한 것을 옮겼으며, 장 노트가 필요한 곳을 가리킨다.</p>
+    <p><a href="reader-guide.html">교재 이용 안내</a></p></article>
+  </main>
+</div>
+<script src="assets/refs.js"></script>
+<script src="assets/cite-index.js"></script>
+<script src="assets/course.js"></script>
+<script src="assets/engine-core.js"></script>
+<script src="assets/engine-accel.js"></script>
+<script src="assets/w-core.js"></script>
+<script src="assets/w-accel.js"></script>
+</body>
+</html>

@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>공개 구현 읽기 · VLIW 컴파일러 교재</title>
+<link rel="stylesheet" href="assets/course.css">
+<link rel="stylesheet" href="assets/w-core.css">
+<link rel="stylesheet" href="assets/w-accel.css">
+<meta name="book-source-commit" content="76933671f1b8ea76f4538c73a38dd5d4045189b3"></head>
+<body>
+<div class="layout">
+  <aside class="sidebar" aria-label="목차"></aside>
+  <button class="menu-btn" type="button" aria-label="목차 열기">☰ 목차</button>
+  <main>
+    <article class="content">
+      <div class="kicker">V. SOTA 구현 · 12장</div>
+      <h1>공개 구현 읽기: packet 판정은 한 파일에 있지 않다</h1>
+      <p class="lede">Hexagon에서 두 명령이 한 packet에 들어갈 수 있는지 llvm-project 소스로 답해 보려 하면, 이름이 그럴듯한 <code>VLIWMachineScheduler.cpp</code>를 열어도 답이 나오지 않습니다. 답은 TableGen 파일 하나, build 때 생성되는 표 하나, 범용 API 하나, target 전용 함수 하나에 나뉘어 있습니다. 이 장은 그 조각을 찾는 방법을 먼저 세우고, 같은 방법으로 LLVM·Hexagon·GCC·AMD Peano·MLIR-AIR와 산업 문서를 읽습니다.</p>
+
+      <dl class="chapter-meta">
+        <dt>선행</dt><dd><a href="02-contract.html">2장</a>의 발행·latency·점유와 예약표, <a href="04-list-scheduling.html">4장</a>의 hazard recognizer와 DFA, <a href="05-modulo.html">5장</a>의 MII·MRT·stage, <a href="08-tiles.html">8장</a>의 데이터 준비 의존과 버퍼 재사용 의존, <a href="10-search.html">10장</a>·<a href="11-validation.html">11장</a>의 탐색 상태와 검사기. C++와 TableGen을 읽을 수 있다고 가정합니다.</dd>
+        <dt>목표</dt><dd>낯선 컴파일러 소스에서 일곱 가지 역할의 위치를 찾고 toy 함수와 대응시킵니다. 각 구현이 믿는 기계 계약(latency의 기준점, 같은 packet 안 값 전달, interlock 여부)을 소스 근거와 함께 적습니다. 읽은 내용을 “읽으며 답할 질문”의 답으로 남깁니다.</dd>
+        <dt>범위 밖</dt><dd>외부 컴파일러를 빌드해 성능을 재는 일, ISA 사이의 성능 순위. 알고리즘 자체의 설명은 4·5·10장에 있습니다. 연구 논문은 <a href="13-research.html">13장</a>에서 다룹니다.</dd>
+        <dt>toy</dt><dd><a href="../vliw_lab/model.py"><code>model.py</code></a>, <a href="../vliw_lab/schedule.py"><code>schedule.py</code></a>, <a href="../vliw_lab/modulo.py"><code>modulo.py</code></a>, <a href="../vliw_lab/exact.py"><code>exact.py</code></a>, <a href="../vliw_lab/accelerator.py"><code>accelerator.py</code></a>. <code>python3 -m vliw_lab modulo --max-stages 4</code></dd>
+      </dl>
+
+      <h2 id="method">일곱 칸으로 소스 지도 그리기</h2>
+      <p>처음의 질문을 끝까지 따라가 봅시다. “Hexagon 명령 I와 J가 같은 packet에 들어가는가?”에 답하려면 네 곳을 거칩니다. <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonSchedule.td"><code>HexagonSchedule.td</code></a>는 <code>SLOT0</code>부터 <code>SLOT3</code>까지의 기능 유닛과 명령 부류를 선언합니다 <span class="ev ev-src">소스</span>. <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/utils/TableGen/DFAPacketizerEmitter.cpp"><code>DFAPacketizerEmitter.cpp</code></a>는 build 때 이 선언에서 자동기계 표를 만듭니다. <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/CodeGen/DFAPacketizer.h#L103"><code>DFAPacketizer::canReserveResources</code></a>는 그 표에 “이 명령을 지금 packet에 더해도 되는가”를 묻습니다. 마지막으로 <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonVLIWPacketizer.cpp#L1314"><code>HexagonPacketizerList::isLegalToPacketizeTogether</code></a>가 의존성과 Hexagon 고유의 예외를 판정합니다.</p>
+      <p>네 곳은 각각 다른 질문에 답합니다. 기계에 무엇이 있는가(<code>.td</code>), 이 조합이 가능한지 빨리 판정할 표는 무엇인가(생성된 DFA), 그 표에 어떻게 묻는가(범용 API), 의존성이 있어도 함께 넣을 수 있는 예외는 무엇인가(target 함수). 다른 컴파일러도 이 질문들을 비슷한 경계로 나눕니다. 그래서 낯선 코드베이스를 열 때는 알고리즘 이름보다 이 경계를 먼저 찾는 편이 빠릅니다.</p>
+
+      <div class="callout def"><span class="label">정의 · 스케줄러를 이루는 일곱 역할</span>
+        <p>① <strong>기계 모델(machine model)</strong>: latency, 예약표, issue width, bank 같은 사실의 선언. ② <strong>의존성 DAG 생성기</strong>: 명령 사이 RAW·WAR·WAW와 메모리 순서를 edge와 edge latency로 만드는 코드. ③ <strong>hazard·자원 검사</strong>: 부분 스케줄이 주어졌을 때 “이 op를 cycle t에 발행해도 되는가”에 답하는 코드. ④ <strong>우선순위·전략</strong>: ready 집합에서 무엇을 먼저 고를지 정하는 코드. ⑤ <strong>영역(region)</strong>: 한 번에 스케줄하는 단위(basic block, superblock, 단일 블록 루프, 타일 작업 그래프). ⑥ <strong>후처리</strong>: packet 확정, NOP 삽입, prologue·kernel·epilogue 확장, encoding과 압축. ⑦ <strong>진단</strong>: 실패 이유를 사람에게 보여 주는 remark·dump·보고서, 그리고 결과를 독립적으로 다시 계산하는 검사.</p></div>
+
+      <figure>
+        <svg viewBox="0 0 720 330" role="img" aria-label="일곱 역할의 관계: 기계 모델이 DAG 생성과 hazard 검사에 사실을 공급하고, 영역 안에서 DAG·전략·hazard가 돌며, 결과가 후처리를 거쳐 진단으로 이어진다">
+          <defs>
+            <marker id="ar12a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="var(--ink-3)"/>
+            </marker>
+          </defs>
+          <rect x="16" y="70" width="176" height="96" rx="8" fill="var(--def-bg)" stroke="var(--def)"/>
+          <text x="104" y="104" text-anchor="middle" font-size="15" fill="var(--ink)">① 기계 모델</text>
+          <text x="104" y="126" text-anchor="middle" font-size="12.5" fill="var(--ink-2)">latency · 예약표</text>
+          <text x="104" y="145" text-anchor="middle" font-size="12.5" fill="var(--ink-2)">issue width · bank</text>
+          <rect x="222" y="14" width="300" height="234" rx="10" fill="none" stroke="var(--line-2)" stroke-dasharray="6 5"/>
+          <text x="372" y="36" text-anchor="middle" font-size="13" fill="var(--ink-3)">⑤ 영역: block · superblock · loop · 타일 그래프</text>
+          <rect x="242" y="50" width="260" height="44" rx="7" fill="var(--surface-2)" stroke="var(--line-2)"/>
+          <text x="372" y="77" text-anchor="middle" font-size="14" fill="var(--ink)">② 의존성 DAG 생성</text>
+          <rect x="242" y="118" width="260" height="44" rx="7" fill="var(--surface-2)" stroke="var(--line-2)"/>
+          <text x="372" y="145" text-anchor="middle" font-size="14" fill="var(--ink)">④ 우선순위 · 전략</text>
+          <rect x="242" y="186" width="260" height="44" rx="7" fill="var(--surface-2)" stroke="var(--line-2)"/>
+          <text x="372" y="213" text-anchor="middle" font-size="14" fill="var(--ink)">③ hazard · 자원 검사</text>
+          <line x1="372" y1="94" x2="372" y2="116" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#ar12a)"/>
+          <line x1="360" y1="162" x2="360" y2="184" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#ar12a)"/>
+          <line x1="384" y1="184" x2="384" y2="164" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#ar12a)"/>
+          <text x="394" y="178" font-size="12" fill="var(--ink-3)">발행 가능?</text>
+          <line x1="192" y1="100" x2="240" y2="74" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#ar12a)"/>
+          <text x="150" y="64" font-size="12" fill="var(--ink-3)">latency</text>
+          <line x1="192" y1="140" x2="240" y2="206" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#ar12a)"/>
+          <text x="166" y="196" font-size="12" fill="var(--ink-3)">예약표</text>
+          <rect x="552" y="96" width="156" height="86" rx="8" fill="var(--key-bg)" stroke="var(--key)"/>
+          <text x="630" y="124" text-anchor="middle" font-size="14" fill="var(--ink)">⑥ 후처리</text>
+          <text x="630" y="146" text-anchor="middle" font-size="12.5" fill="var(--ink-2)">packet · NOP</text>
+          <text x="630" y="165" text-anchor="middle" font-size="12.5" fill="var(--ink-2)">확장 · encoding</text>
+          <line x1="522" y1="140" x2="550" y2="140" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#ar12a)"/>
+          <rect x="222" y="270" width="486" height="48" rx="8" fill="var(--src-bg)" stroke="var(--src)"/>
+          <text x="465" y="299" text-anchor="middle" font-size="14" fill="var(--ink)">⑦ 진단: remark · dump · 보고서 · 독립 검사</text>
+          <line x1="372" y1="248" x2="372" y2="268" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#ar12a)"/>
+          <line x1="630" y1="182" x2="630" y2="268" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#ar12a)"/>
+        </svg>
+        <figcaption>그림 12-1. 일곱 역할의 관계. ③과 ④는 한 영역 안에서 번갈아 호출됩니다. 실제 코드베이스에서는 한 파일이 여러 칸을 맡거나 한 칸이 여러 파일에 흩어집니다.</figcaption>
+      </figure>
+
+      <p>toy는 이 일곱 칸을 일부러 작은 함수로 갈라 두었습니다. 아래 표의 셋째 열은 실제 코드에서 같은 칸을 찾을 때 검색할 이름입니다. 표를 채우는 것이 이 장 나머지 절의 공통 작업입니다.</p>
+
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>역할</th><th>toy에서</th><th>실제 코드에서 찾을 단서</th></tr></thead>
+          <tbody>
+            <tr><td>① 기계 모델</td><td><code>model.py</code>의 <code>Machine</code>, <code>Spec</code>, <code>Use(resource, offset, duration)</code>, <code>reservations()</code>, <code>tiny_machine()</code></td><td>TableGen의 <code>SchedMachineModel</code>·<code>ProcResource</code>·itinerary, GCC의 <code>define_insn_reservation</code>, 세대별 latency 표</td></tr>
+            <tr><td>② DAG 생성</td><td><code>model.py</code>의 <code>dependencies()</code>, <code>Edge(latency, distance)</code></td><td><code>buildSchedGraph</code>, <code>sched-deps</code>, DDG, DAG mutation</td></tr>
+            <tr><td>③ hazard 검사</td><td><code>schedule.py</code>의 <code>fits()</code>·<code>reserve()</code>. <code>period=II</code>를 주면 MRT가 됩니다</td><td><code>getHazardType</code>, <code>canReserveResources</code>, scoreboard, DFA state transition</td></tr>
+            <tr><td>④ 우선순위</td><td><code>list_schedule(priority=…)</code>, <code>heights()</code></td><td><code>tryCandidate</code>, <code>rank_for_schedule</code>, <code>SchedulingCost</code>, strategy 클래스</td></tr>
+            <tr><td>⑤ 영역</td><td>직선 코드(<code>list_schedule</code>), 단일 루프 본체(<code>modulo_schedule</code>), 타일 작업(<code>accelerator.py</code>)</td><td>region·ebb·superblock, pipeliner pass, inter-block 상태</td></tr>
+            <tr><td>⑥ 후처리</td><td><code>format_schedule()</code>(bundle과 <code>nop</code> 출력). prologue·epilogue 생성은 toy에 없습니다</td><td>packetizer, <code>ModuloScheduleExpander</code>, NOP 삽입 pass, 압축 pass</td></tr>
+            <tr><td>⑦ 진단</td><td><code>validate()</code>, <code>validate_modulo()</code>, <code>ModuloResult.status</code>, <code>ExactResult.status</code>, <code>LabError</code> 메시지</td><td>optimization remark, <code>-debug-only=</code>, 소프트웨어 파이프라인 주석 블록, <code>isValidSchedule</code> 류의 재검사</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <details class="predict">
+        <summary>먼저 생각해 보기: toy의 <code>fits()</code>와 <code>validate()</code>는 같은 <code>reservations()</code>를 읽습니다. 그런데도 <code>validate()</code>를 따로 둔 이유는 무엇입니까?</summary>
+        <p><code>fits()</code>는 scheduler가 지금까지 <code>reserve()</code>로 쌓아 온 <code>used</code> 표를 믿고 증분으로 판정합니다. 백트래킹에서 예약을 되돌리는 것을 빠뜨리거나 <code>period</code>를 잘못 넘기면 <code>used</code> 표 자체가 틀리고, <code>fits()</code>는 그 틀린 표를 기준으로 계속 “가능”이라고 답합니다. 또 <code>fits()</code>는 의존성을 보지 않습니다. 의존성은 <code>list_schedule</code>의 ready 판정이 따로 맡습니다. <code>validate()</code>는 최종 발행 시각만 받아 모든 절대 점유를 처음부터 다시 만들고 의존성 간격까지 확인합니다 <span class="ev ev-src">소스</span>. 그래서 일곱째 칸을 채울 때는 “결과를 독립적으로 다시 계산하는 코드가 있는가”를 따로 적어 두세요. 실제 코드에서는 이런 재검사가 scheduler 안의 확인 함수나 assert로 들어가 있는 경우가 많습니다 <span class="ev ev-interp">해석</span>.</p>
+      </details>
+
+      <div class="callout key"><span class="label">핵심</span>
+        <p>소스를 열면 먼저 그 코드가 믿는 계약 세 가지를 적습니다. latency가 어느 시점부터 결과를 읽을 수 있다는 뜻인지, 같은 packet 안에서 만든 값을 같은 packet의 다른 명령이 읽을 수 있는지, hazard를 하드웨어가 stall로 막는지입니다. 이 셋이 toy와 다르면 toy에서 얻은 숫자를 그 구현에 옮길 수 없습니다. 질문 목록은 <a href="02-contract.html#contract-checklist">2장의 계약 체크리스트</a>를 그대로 쓰면 됩니다.</p></div>
+
+      <div class="callout src"><span class="label">근거 · 이 장이 읽은 snapshot</span>
+        <p>링크는 모두 고정 commit을 가리킵니다. llvm-project <code>2d75ce3c</code>(2026-11-10), Xilinx/llvm-aie <code>152bedac</code>(2026-11-09), Xilinx/mlir-air <code>756e80f4</code>(2026-11-09), Xilinx/mlir-aie <code>bb5bda7a</code>(2026-11-11), gcc-mirror/gcc <code>a2a11abf</code>(2026-11-11), HabanaAI/tpc_llvm <code>7f67b4e2</code>(2022-06-06). 파일 경로와 함수 이름, 줄 번호는 각 commit의 원본 파일에서 직접 확인했습니다. 저장소는 계속 바뀌므로 최신 branch에서는 줄 번호와 파일 구성이 달라질 수 있습니다.</p></div>
+
+      <h2 id="llvm">LLVM 공통 층: 같은 사실을 읽는 여러 소비자</h2>
+      <p><strong>층위</strong>: ①부터 ⑦까지 모두를 범용 부품으로 제공합니다. target은 이 부품을 골라 켜고, 일부를 상속해 바꿉니다. 파일이 존재한다는 사실만으로 어떤 target에서 그 pass가 실행된다고 판단할 수는 없습니다. 실행 여부는 target의 pass 설정에서 정해집니다.</p>
+
+      <h3>읽는 순서</h3>
+      <ol>
+        <li><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/Target/TargetSchedule.td#L76"><code>TargetSchedule.td</code></a>의 <code>SchedMachineModel</code>, <code>ProcResource</code>, <code>WriteRes</code>·<code>SchedWriteRes</code>, <code>ReadAdvance</code>. 이어서 itinerary 형식인 <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/Target/TargetItinerary.td#L56"><code>TargetItinerary.td</code></a>의 <code>FuncUnit</code>, <code>InstrStage</code>, <code>InstrItinData</code>, <code>Bypass</code>.</li>
+        <li><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/MC/MCSchedule.h#L234"><code>MCSchedule.h</code></a>의 긴 주석(“issue point”)과 <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/CodeGen/TargetSchedule.h"><code>TargetSchedule.h</code></a>의 <code>TargetSchedModel::computeOperandLatency</code>.</li>
+        <li><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/ScheduleDAGInstrs.cpp#L1180"><code>ScheduleDAGInstrs::buildSchedGraph</code></a>와 그 안에서 부르는 <code>addPhysRegDeps</code>, <code>addVRegDefDeps</code>, <code>addVRegUseDeps</code>.</li>
+        <li><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/CodeGen/ScheduleHazardRecognizer.h#L39"><code>ScheduleHazardRecognizer.h</code></a> 전체(짧습니다)와 itinerary용 구현 <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/ScoreboardHazardRecognizer.cpp"><code>ScoreboardHazardRecognizer.cpp</code></a>.</li>
+        <li><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/CodeGen/MachineScheduler.h#L253"><code>MachineScheduler.h</code></a>의 <code>MachineSchedStrategy</code>, <code>ScheduleDAGMI</code>, <code>ScheduleDAGMILive</code>, <code>GenericScheduler</code>, <code>PostGenericScheduler</code>. 구현은 <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachineScheduler.cpp#L4258"><code>GenericScheduler::tryCandidate</code></a>, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachineScheduler.cpp#L3011"><code>SchedBoundary::checkHazard</code></a>, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachineScheduler.cpp#L3160"><code>SchedBoundary::bumpCycle</code></a>.</li>
+        <li><a href="https://llvm.org/docs/CodeGenerator.html#vliw-packetizer">CodeGenerator 문서의 VLIW Packetizer 절</a>, 그다음 <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/CodeGen/DFAPacketizer.h#L136"><code>DFAPacketizer.h</code></a>의 <code>DFAPacketizer</code>와 <code>VLIWPacketizerList</code>.</li>
+        <li><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachinePipeliner.cpp#L9">MachinePipeliner.cpp</a>의 머리 주석, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachinePipeliner.cpp#L899"><code>SwingSchedulerDAG::schedule</code></a>, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachinePipeliner.cpp#L2906"><code>schedulePipeline</code></a>, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachinePipeliner.cpp#L4134"><code>ResourceManager::reserveResources</code></a>. 확장은 <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/CodeGen/ModuloSchedule.h"><code>ModuloSchedule.h</code></a>의 머리 주석과 세 expander.</li>
+      </ol>
+
+      <h3>기계 모델: toy 기계를 TableGen으로 옮기기</h3>
+      <p>toy의 <code>tiny_machine()</code>은 연산마다 <code>Spec(latency, uses)</code>를 주고, <code>Use</code>는 자원 이름과 발행 기준 offset, 점유 길이를 가집니다. LLVM의 <code>SchedMachineModel</code> 형식에서 같은 사실은 <code>ProcResource</code>와 <code>WriteRes</code>로 씁니다. 아래는 형식을 보이기 위한 스케치입니다. <code>WriteLoad</code> 같은 SchedWrite 이름은 가상의 target에 있다고 가정했습니다.</p>
+<pre><code>def ToyModel : SchedMachineModel { let IssueWidth = 4; let CompleteModel = false; }
+let SchedModel = ToyModel in {
+  let BufferSize = 0 in {   // in-order 발행 자원: 점유가 끝날 때까지 같은 자원의 다음 발행을 막음
+    def LD  : ProcResource&lt;1&gt;;   def MUL : ProcResource&lt;1&gt;;
+    def ADD : ProcResource&lt;1&gt;;   def ST  : ProcResource&lt;1&gt;;
+  }
+  def : WriteRes&lt;WriteLoad,  [LD]&gt;  { let Latency = 2; }
+  def : WriteRes&lt;WriteMul,   [MUL]&gt; { let Latency = 3; }   // --mul-interval 1
+  def : WriteRes&lt;WriteAdd,   [ADD]&gt; { let Latency = 1; }
+  def : WriteRes&lt;WriteStore, [ST]&gt;  { let Latency = 1; }
+}
+// --mul-interval 3: MUL을 발행부터 3 cycle 붙잡는다
+//   def : WriteRes&lt;WriteMul, [MUL]&gt; { let Latency = 3; let ReleaseAtCycles = [3]; }</code></pre>
+      <p><code>TargetSchedule.td</code>의 주석은 <code>ReleaseAtCycles</code>를 “명령이 발행된 cycle을 기준으로 자원을 놓는 cycle”, <code>AcquireAtCycles</code>를 “자원을 잡는 cycle”로 설명합니다. 같은 파일의 주석에 따르면 <code>ProcResource</code>의 기본 <code>BufferSize</code>(-1)는 out-of-order 엔진 안의 버퍼 자원을 뜻하고, <code>BufferSize=0</code>이어야 scheduler가 발행 순서대로 점유를 세어 같은 자원을 쓰는 다음 명령을 stall시킵니다. 스케치에 <code>BufferSize = 0</code>을 넣은 이유입니다 <span class="ev ev-src">소스</span>. 그러면 toy의 <code>Use(r, offset=o, duration=d)</code>는 <code>AcquireAtCycles=[o]</code>, <code>ReleaseAtCycles=[o+d]</code>에 대응합니다 <span class="ev ev-interp">해석</span>. 대응이 깨지는 곳이 하나 있습니다. toy는 array 이름으로 bank를 정하고(<code>x→bank0</code>), load·store마다 bank 포트를 하나 더 예약합니다. bank는 opcode가 아니라 주소에 따라 달라지므로 <code>WriteRes</code>에 넣을 자리가 없습니다. 이런 제약은 target의 hazard recognizer가 명령의 메모리 피연산자를 보고 따로 검사해야 합니다. AMD Peano가 실제로 그렇게 합니다(<a href="#peano">아래</a>).</p>
+      <p><code>MCSchedule.h</code>의 주석은 모든 cycle을 “issue point”에서 센다고 밝힙니다. 실제 파이프라인 단계의 지연은 서로 일관되기만 하면 scheduler가 모델링하지 않고, 상대적인 차이는 <code>ReadAdvance</code>(읽는 쪽 latency 감소)나 <code>ReleaseAtCycles</code>로 표현한다고 씁니다 <span class="ev ev-src">소스</span>. 2장의 계약(결과는 발행+latency에 읽을 수 있음)과 같은 기준점입니다. 피연산자마다 latency가 다른 경우(3장)는 <code>ReadAdvance</code>가 맡습니다.</p>
+
+      <details class="predict">
+        <summary>먼저 계산해 보기: <code>--mul-interval 3</code>의 MUL을 위 스케치처럼 <code>ReleaseAtCycles=[3]</code>로 적었습니다. II=3에서 MachinePipeliner의 MRT는 mul 하나에 대해 어느 칸을 채웁니까? 여기에 <code>AcquireAtCycles=[1]</code>을 더하면 MRT가 바뀝니까?</summary>
+        <p><code>ResourceManager::reserveResources</code>는 <code>for (C = Cycle; C &lt; Cycle + ReleaseAtCycle; ++C) ++MRT[C mod II][자원]</code>입니다 <span class="ev ev-src">소스</span>. mul을 s에 놓으면 s, s+1, s+2의 나머지 세 칸이 모두 1이 되므로 II=3에서 MUL이 가득 찹니다. toy의 <code>modulo --mul-interval 3</code>이 ResMII 3, II=3을 내는 것과 같은 계산입니다 <span class="ev ev-toy">toy</span>.</p>
+        <p><code>AcquireAtCycles=[1]</code>을 더해도 pipeliner의 MRT는 그대로입니다. 이 snapshot의 <code>MachinePipeliner.cpp</code>에는 <code>AcquireAtCycle</code>이라는 이름이 한 번도 나오지 않고, 예약은 언제나 발행 cycle부터 시작합니다. 반면 <code>MachineScheduler.cpp</code>의 <code>SchedBoundary</code>는 이 필드를 읽습니다(점유로 발행을 막는 것은 <code>BufferSize=0</code>인 자원일 때) <span class="ev ev-src">소스</span>. 같은 TableGen 레코드를 두 소비자가 다르게 해석하는 셈입니다. 덧붙여 <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/CodeGen/TargetSubtargetInfo.h#L323"><code>TargetSubtargetInfo::useDFAforSMS()</code></a>의 기본값은 true입니다. 이때 pipeliner는 MRT 대신 itinerary에서 만든 DFA를 나머지 칸마다 하나씩 쓰고, itinerary가 없는 target이면 루프를 아예 pipelining하지 않습니다(<a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachinePipeliner.cpp#L440">MachinePipeliner.cpp L440–446</a>). 위 스케치처럼 <code>WriteRes</code>만 있는 target은 이 함수를 false로 덮어써야 위의 MRT 계산이 적용됩니다 <span class="ev ev-src">소스</span>.</p>
+      </details>
+
+      <h3>DAG, hazard, 전략</h3>
+      <p><code>buildSchedGraph</code>는 한 scheduling 영역의 명령을 거꾸로 훑으며 물리 레지스터, 가상 레지스터, 메모리 순서 edge를 만듭니다. edge latency는 <code>TargetSchedModel::computeOperandLatency</code>가 정의 쪽 쓰기 latency와 사용 쪽 <code>ReadAdvance</code>로 계산합니다. target은 DAG를 만든 뒤 <code>ScheduleDAGMutation</code>으로 edge를 더하거나 고칩니다. Hexagon이 그 예입니다.</p>
+      <p><code>ScheduleHazardRecognizer::getHazardType</code>는 세 값 중 하나를 돌려줍니다. <code>NoHazard</code>는 지금 발행해도 된다는 뜻입니다. <code>Hazard</code>의 주석은 “발행하면 기계가 stall한다”, <code>NoopHazard</code>의 주석은 “발행하면 프로그램이 깨진다, 다른 명령이 없으면 noop을 넣으라”입니다 <span class="ev ev-src">소스</span>. 이 구분은 2장의 interlock과 노출 파이프라인 구분에 대응합니다 <span class="ev ev-interp">해석</span>. stall로 막히는 hazard는 성능 문제이고, 노출 파이프라인의 hazard는 정확성 문제입니다. 차이가 코드로 드러나는 곳은 post-RA list scheduler입니다. <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/PostRASchedulerList.cpp#L660"><code>PostRASchedulerList.cpp</code></a>는 발행할 명령이 없을 때 <code>NoopHazard</code>가 없으면 “pipeline stall”로 보고 cycle만 넘기고, 있으면 “pipeline interlock이 없는 프로세서”의 경우라며 NOP을 내보냅니다. 반면 MachineScheduler의 <code>SchedBoundary::checkHazard</code>는 <code>NoHazard</code>가 아니면 두 값을 똑같이 hazard로 다룹니다 <span class="ev ev-src">소스</span>.</p>
+      <p>전략 쪽에서 <code>GenericScheduler::tryCandidate</code>는 두 후보를 여러 기준으로 차례로 비교하고, 앞 기준에서 승부가 나면 거기서 멈춥니다. 같은 파일의 <code>SchedBoundary</code>는 현재 cycle, 자원별 예약, 발행 수를 들고 다니며 <code>checkHazard</code>와 <code>bumpCycle</code>로 시간을 진행합니다. toy의 <code>list_schedule</code>은 이 둘을 높이(<code>heights()</code>) 하나와 <code>fits()</code> 하나로 줄인 것입니다.</p>
+
+      <h3>packet과 loop</h3>
+      <p>CodeGenerator 문서는 packetizer가 target의 itinerary에서 결정적 유한 자동기계(DFA)를 만들고, 상태는 packet 안 명령들이 소비한 기능 유닛 조합을, 전이 부재는 “합법적인 유닛 배정이 없음”을 뜻한다고 설명합니다. API로는 <code>clearResources</code>, <code>reserveResources</code>, <code>canReserveResources</code>를 듭니다 <span class="ev ev-src">문서</span>. 그 위의 <code>VLIWPacketizerList</code>가 <code>PacketizeMIs</code>로 블록을 돌며 target hook인 <code>isLegalToPacketizeTogether</code>, <code>isLegalToPruneDependencies</code>, <code>isSoloInstruction</code>을 부릅니다. 자원 판정은 DFA가, 의존성과 예외는 target hook이 맡는 구조입니다.</p>
+      <p><code>MachinePipeliner.cpp</code>의 머리 주석은 이 pass가 Swing Modulo Scheduling 구현이며, register allocation 직전 SSA 상태에서 돌고, 성공하면 prolog 블록·pipelined kernel·epilog 블록으로 루프를 바꾸며, 주어진 MII에서 실패하면 하나씩 늘려 다시 시도한다고 적습니다 <span class="ev ev-src">소스</span>. 흐름은 <code>calculateResMII</code>·<code>calculateRecMII</code> → <code>setMII</code>(둘의 최댓값, 단 <code>-pipeliner-force-ii</code>나 pragma가 있으면 그 값) → <code>computeNodeOrder</code> → <code>schedulePipeline</code>(II를 MII부터 늘리는 루프) → <code>SMSchedule::isValidSchedule</code>입니다. 스케줄을 실제 코드로 펼치는 일은 별도 파일입니다. <code>ModuloSchedule.h</code>의 주석은 스케줄을 “명령마다 Cycle과 Stage”로 정의하고, “같은 cycle 안의 명령은 같은 cycle 명령의 출력을 소비하면 안 된다”고 적습니다 <span class="ev ev-src">소스</span>. toy의 “같은 packet 안 forwarding 없음” 계약과 같은 문장입니다. 펼치는 방법은 <code>ModuloScheduleExpander</code>, <code>PeelingModuloScheduleExpander</code>, <code>ModuloScheduleExpanderMVE</code> 세 가지가 있습니다.</p>
+      <p>toy의 <code>modulo_schedule</code>은 SMS가 아닙니다. CLI 도움말도 “bounded periodic scheduling (not SMS)”라고 밝힙니다. 그래도 자원 쪽은 같은 구조입니다. toy <code>fits(op, t, used, machine, period=ii)</code>가 <code>(자원, t mod II)</code> 칸을 세는 방식은 pipeliner의 <code>MRT[C mod II][자원]</code>과 같습니다 <span class="ev ev-interp">해석</span>.</p>
+
+      <details class="predict">
+        <summary>먼저 계산해 보기: LLVM의 <code>-pipeliner-max-stages</code> 기본값은 3이고, 비교 대상은 <code>getMaxStageCount() = (LastCycle − FirstCycle) / II</code>입니다. toy AXPY 루프(L→M→A→S, 간격 2·3·1, 자원 충돌 없음)에 같은 상한을 적용하면 II는 얼마가 됩니까? toy의 <code>--max-stages</code>로는 어떤 값을 주어야 같은 조건입니까?</summary>
+        <p>의존성 때문에 S는 L보다 2+3+1=6 cycle 뒤에 발행됩니다. LLVM의 값은 0부터 세는 마지막 stage 번호이므로 ⌊6/II⌋ ≤ 3이어야 합니다. II=1이면 6, 실패. II=2이면 3, 통과 <span class="ev ev-calc">계산</span>. 소스에서 이 검사는 두 번 나옵니다. <code>schedulePipeline</code> 안에서는 상한을 넘으면 그 II를 실패로 보고 “keep trying”, 즉 다음 II로 넘어갑니다. 스케줄을 찾은 뒤에도 다시 확인해 넘으면 “Too many stages in schedule” remark를 내고 파이프라이닝을 포기합니다 <span class="ev ev-src">소스</span>.</p>
+        <p>toy의 <code>max_stages</code>는 stage 개수이고 탐색 창은 <code>[0, max_stages·II − 1]</code>입니다. 마지막 stage 번호 ≤ 3은 stage 4개이므로 <code>--max-stages 4</code>가 같은 조건입니다. 실제로 <code>modulo --max-stages 4</code>는 II=2, rate_optimal=false를 냅니다 <span class="ev ev-toy">toy</span>. <code>--max-stages 3</code>을 주면 II=3이 나옵니다(이 장 작성 중 직접 실행) <span class="ev ev-toy">toy</span>. 두 구현의 수 세기가 1만큼 어긋나 있다는 것을 모르고 옵션 값을 옮기면 다른 실험을 하게 됩니다.</p>
+      </details>
+
+      <h3>진단</h3>
+      <p>pipeliner의 remark 이름은 <code>DEBUG_TYPE</code>인 <code>pipeliner</code>입니다. 소스에 있는 remark 문장과 toy의 상태를 나란히 두면 다음과 같습니다.</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>상황</th><th>toy</th><th>MachinePipeliner remark(원문)</th></tr></thead>
+          <tbody>
+            <tr><td>찾음</td><td><code>status: found</code>, <code>ii</code>, <code>rate_optimal</code></td><td>“Schedule found with Initiation Interval: …, MaxStageCount: …”, 이어서 “Pipelined succesfully!”(원문 철자 그대로)</td></tr>
+            <tr><td>창 안에 해 없음</td><td><code>no_solution_in_window</code> (<code>--max-ii 1 --max-stages 2</code>)</td><td>“Unable to find schedule”</td></tr>
+            <tr><td>stage 상한</td><td>창이 좁아져 더 큰 II로 이동</td><td>탐색 중에는 다음 II로 이동, 끝난 뒤 초과면 “Too many stages in schedule: … Refer to -pipeliner-max-stages.”</td></tr>
+            <tr><td>MII가 너무 큼</td><td>(해당 없음, <code>--max-ii</code>는 탐색 상한)</td><td>“Minimal Initiation Interval too large: … Refer to -pipeliner-max-mii.” (기본 27)</td></tr>
+            <tr><td>탐색 예산</td><td><code>budget_exhausted</code></td><td>해당 문장 없음. 대신 II 탐색 범위 <code>-pipeliner-ii-search-range</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>MachineScheduler 쪽에는 <code>-misched-print-dags</code>, <code>-view-misched-dags</code>, <code>-misched-dump-schedule-trace</code> 옵션이 있습니다 <span class="ev ev-src">소스</span>. LLVM을 직접 빌드할 수 있다면 <code>llc -pass-remarks=pipeliner -pass-remarks-analysis=pipeliner</code>로 위 문장을 볼 수 있습니다. 성공 문장(“Pipelined succesfully!”)은 일반 remark이고, 나머지는 analysis remark입니다 <span class="ev ev-src">소스</span>. 빌드하지 않아도, remark 문장이 어떤 조건에서 나오는지 소스에서 찾는 것만으로 ⑦칸은 채워집니다.</p>
+
+      <h3>읽으며 답할 질문</h3>
+      <ol>
+        <li><code>MCSchedule.h</code>의 issue point 주석을 읽고, toy의 “commit을 먼저 하고 같은 cycle에 읽는다” 계약과 기준점이 같은지 적으세요. 1 cycle 차이가 생기는 기계라면 그 차이를 어느 필드로 흡수합니까?</li>
+        <li><code>buildSchedGraph</code>가 WAR(anti) edge에 주는 latency를 찾으세요. toy <code>dependencies()</code>는 WAR에도 producer의 전체 latency를 보수적으로 씁니다. 어느 쪽이 어떤 하드웨어 전제에서 안전합니까?</li>
+        <li><code>GenericScheduler::tryCandidate</code>의 비교 순서를 목록으로 적고, toy의 높이 우선순위와 처음 갈리는 기준에 표시하세요. <a href="04-list-scheduling.html">4장</a>의 greedy-trap(8 대 7)에서 그 기준이 결과를 바꿀 수 있습니까?</li>
+        <li><code>ResourceManager::reserveResources</code>와 toy <code>reserve(…, period=ii)</code>를 나란히 놓고 같은 MRT인지 확인하세요. 다르다면 차이를 한 문장으로 쓰세요.</li>
+        <li><code>schedulePipeline</code>에는 레지스터 압력을 보고 스케줄을 거부하는 <code>HighRegisterPressureDetector</code>와 target이 거부할 수 있는 <code>shouldUseSchedule</code>이 있습니다. 둘은 일곱 칸 중 어디에 속합니까?</li>
+      </ol>
+
+      <div class="callout warn"><span class="label">여기서 추론하지 말 것</span>
+        <p><code>VLIWMachineScheduler.cpp</code>라는 이름을 보고 packet 경계가 거기서 확정된다고 보지 마세요. 그 파일은 packet을 <em>추정</em>하며 순서를 고르는 전략이고, packet은 뒤의 packetizer가 확정합니다. 문서도 코드를 따라오지 못할 수 있습니다. CodeGenerator 문서의 packetizer 절은 지금도 “<code>TargetGenDFAPacketizer.inc</code>를 Makefile의 target으로 추가하라”고 적고 있는데, LLVM은 오래전에 CMake로 옮겼습니다 <span class="ev ev-src">문서</span>. 개념 설명은 문서로, 동작은 고정 snapshot의 소스로 확인하세요.</p></div>
+
+      <h2 id="hexagon">Hexagon: 범용 부품을 묶는 target</h2>
+      <p><strong>층위</strong>: ①은 itinerary로 선언하고, ③④⑥은 범용 부품을 상속해 바꾸며, ⑤에 범용 pipeliner를 켭니다. 이 절에서 읽을 것은 알고리즘보다 <em>배선</em>입니다. 어떤 범용 부품이 어떤 순서로 켜지고, 어디서 target 규칙이 끼어드는지를 봅니다.</p>
+
+      <h3>읽는 순서</h3>
+      <ol>
+        <li><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonTargetMachine.cpp#L185"><code>HexagonTargetMachine.cpp</code></a>: <code>createVLIWMachineSched</code>는 범용 <code>VLIWMachineScheduler</code>에 <code>HexagonConvergingVLIWScheduler</code> 전략과 DAG mutation 넷(<code>UsrOverflowMutation</code>, <code>HVXMemLatencyMutation</code>, <code>CallMutation</code>, copy constrain)을 붙입니다. 같은 파일에서 <code>isMachinePipelinerEnabled</code>는 최적화 수준이 Default 이상일 때 참이고, <code>addPreEmitPass</code>는 packetizer를 넣은 뒤 최적화 시 <code>createHexagonGlobalScheduler</code>를 붙입니다. packetizer 줄의 주석은 “Packetization is mandatory”라고 적습니다 <span class="ev ev-src">소스</span>.</li>
+        <li><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonSchedule.td"><code>HexagonSchedule.td</code></a>: <code>SLOT0</code>–<code>SLOT3</code>, <code>SLOT_ENDLOOP</code>, HVX용 <code>CVI_*</code> 유닛과 <code>ComboFuncUnits</code>. 명령별 itinerary는 이 파일이 include하는 <code>HexagonDepIICScalar.td</code>, <code>HexagonDepIICHVX.td</code>에 있습니다.</li>
+        <li><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/VLIWMachineScheduler.cpp"><code>llvm/lib/CodeGen/VLIWMachineScheduler.cpp</code></a>: 이 revision에서 VLIW용 scheduler는 Hexagon 디렉터리가 아닌 범용 CodeGen에 있습니다. <code>VLIWResourceModel</code>(<code>isResourceAvailable</code>, <code>reserveResources</code>)과 <code>ConvergingVLIWScheduler::SchedulingCost</code>. Hexagon 쪽 <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonMachineScheduler.cpp"><code>HexagonMachineScheduler.cpp</code></a>는 <code>hasDependence</code>, <code>SchedulingCost</code>, 그리고 자기 resource model을 끼우는 <code>createVLIWResourceModel</code>을 덮어씁니다.</li>
+        <li><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonHazardRecognizer.h"><code>HexagonHazardRecognizer</code></a>: <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonInstrInfo.cpp#L1907"><code>CreateTargetPostRAHazardRecognizer</code></a>가 <code>-dfa-hazard-rec</code>(기본 true)일 때 만듭니다. 내부에 <code>DFAPacketizer</code>를 들고 packet 단위로 자원을 셉니다. 헤더 주석은 <code>.new</code> store가 일반 store와 다른 자원을 쓰므로 scheduler가 그것을 일찍 배치하도록 돕는다고 설명합니다.</li>
+        <li><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonVLIWPacketizer.cpp#L1314"><code>HexagonVLIWPacketizer.cpp</code></a>: <code>isLegalToPacketizeTogether</code>, <code>canPromoteToDotNew</code>, <code>canPromoteToNewValueStore</code>, <code>canPromoteToDotCur</code>, <code>arePredicatesComplements</code>, <code>isLegalToPruneDependencies</code>, <code>calcStall</code>·<code>producesStall</code>.</li>
+        <li><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonGlobalScheduler.cpp"><code>HexagonGlobalScheduler.cpp</code></a>: 머리 주석은 코드 생성의 맨 끝에서 놓친 스케줄 기회를 정리하는 “pull-up” pass이며 “현재 liveness를 깨뜨린다”고 밝힙니다 <span class="ev ev-src">소스</span>.</li>
+        <li>pipeliner hook: <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonInstrInfo.cpp#L808"><code>HexagonInstrInfo::analyzeLoopForPipelining</code></a>와 <code>HexagonPipelinerLoopInfo</code>. <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonSubtarget.h"><code>HexagonSubtarget.h</code></a>는 <code>useDFAforSMS()</code>를 덮어쓰지 않으므로 기본값(true)대로 DFA로 자원을 셉니다 <span class="ev ev-src">소스</span>.</li>
+      </ol>
+
+      <p>toy와 가장 크게 다른 계약은 같은 packet 안의 값 전달입니다. packetizer의 new-value store 규칙 주석은 “new-value 레지스터를 설정하는 명령”과 “그 레지스터를 쓰는 명령”이 한 packet에 있는 경우의 제약을 Arch Spec 절 번호와 함께 나열합니다 <span class="ev ev-src">소스</span>. 같은 packet에서 만든 값을 같은 packet의 다른 명령이 쓰는 형식이 ISA에 있다는 뜻입니다. toy는 같은 packet의 RAW를 모두 금지하므로, toy 계약으로 Hexagon 코드를 검사하면 합법적인 packet을 거부합니다. 반대 방향은 더 위험합니다. Hexagon 규칙을 toy 기계에 적용하면 forwarding이 없는 하드웨어에서 아직 기록되지 않은 값을 읽는 packet을 허용하게 됩니다 <span class="ev ev-interp">해석</span>.</p>
+
+      <h3>읽으며 답할 질문</h3>
+      <ol>
+        <li>pre-RA <code>VLIWMachineScheduler</code>, post-RA hazard recognizer, packetizer, global scheduler를 실행 순서로 적고, 각 pass가 끝났을 때 packet 경계가 확정되어 있는지 표시하세요.</li>
+        <li><code>isLegalToPacketizeTogether</code>가 false를 돌려주는 경로를 자원·의존성·ISA 특수 규칙으로 분류하세요. DFA가 판정하는 것은 그중 어느 것입니까?</li>
+        <li><code>arePredicatesComplements</code>가 참이면 같은 목적지에 쓰는 두 명령이 한 packet에 들어갈 수 있습니다. <a href="07-regions.html">7장</a>의 predicate 의미로 그 이유를 설명하세요.</li>
+        <li><code>calcStall</code> 위 주석(“V60 forward scheduling”)과 <code>producesStall</code>이 쓰이는 곳을 읽고, 이 기계에서 어떤 지연이 stall로 처리되는지 소스 근거로 적으세요. 2장의 interlock 정의에 비추어 이것은 정확성 hazard입니까, 성능 hazard입니까?</li>
+      </ol>
+
+      <div class="callout warn"><span class="label">여기서 추론하지 말 것</span>
+        <p><code>.new</code>·<code>.cur</code>와 그 제약은 Hexagon ISA의 규칙입니다. 다른 VLIW에 “packet 안 전달이 가능하다”는 일반 사실로 옮기지 마세요. toy의 latency 숫자도 Hexagon 명령의 latency와 무관합니다. global scheduler가 liveness를 깨뜨린다는 주석은 이 target의 pass 순서가 지키는 불변식이 다른 target과 다를 수 있다는 신호입니다. 범용 pass의 전제를 읽을 때 target별 예외를 함께 확인하세요.</p></div>
+
+      <h2 id="gcc">GCC: DFA 기술 언어와 C6x의 자체 modulo 경로</h2>
+      <p><strong>층위</strong>: ①을 별도 기술 언어(<code>define_insn_reservation</code>)로 쓰고 ③을 거기서 생성합니다. ④⑤는 범용 scheduler, ⑥은 target이 맡습니다. 이 절은 gcc-mirror/gcc <code>a2a11abf</code>를 기준으로 합니다.</p>
+
+      <h3>읽는 순서</h3>
+      <ol>
+        <li><a href="https://gcc.gnu.org/onlinedocs/gccint/Processor-pipeline-description.html">Processor pipeline description 문서</a>: <code>define_automaton</code>, <code>define_cpu_unit</code>, <code>define_query_cpu_unit</code>, <code>define_insn_reservation</code>, <code>define_bypass</code>, <code>exclusion_set</code>·<code>presence_set</code>·<code>absence_set</code>, <code>define_reservation</code>. 문서는 생성되는 hazard recognizer가 DFA이며 “상태 전이가 있으면 발행 가능”이라고 설명합니다 <span class="ev ev-src">문서</span>.</li>
+        <li><a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/haifa-sched.cc">haifa-sched.cc</a>의 머리 주석. 이어서 <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/haifa-sched.cc#L2624"><code>rank_for_schedule</code></a>, <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/haifa-sched.cc#L5942"><code>max_issue</code></a>, <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/haifa-sched.cc#L6521"><code>schedule_block</code></a>. 의존성은 <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/sched-deps.cc">sched-deps.cc</a>, 영역은 <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/sched-rgn.cc">sched-rgn.cc</a>와 <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/sched-ebb.cc">sched-ebb.cc</a>, 자동기계 생성기는 <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/genautomata.cc">genautomata.cc</a>.</li>
+        <li><a href="https://gcc.gnu.org/news/sms.html">SMS 공지(2005)</a>와 <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/modulo-sched.cc">modulo-sched.cc</a>의 머리 주석. 함수는 <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/modulo-sched.cc#L441"><code>res_MII</code></a>, <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/modulo-sched.cc#L2506"><code>sms_order_nodes</code></a>, <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/modulo-sched.cc#L2149"><code>sms_schedule_by_order</code></a>, <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/modulo-sched.cc#L1871"><code>get_sched_window</code></a>, <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/modulo-sched.cc#L1143"><code>generate_prolog_epilog</code></a>, <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/modulo-sched.cc#L686"><code>schedule_reg_moves</code></a>.</li>
+        <li>TI C6x backend: <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/config/c6x/c6x.md#L267"><code>c6x.md</code></a>의 <code>define_automaton</code>과 측(side)별 <code>define_cpu_unit</code>, <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/config/c6x/c6x-sched.md.in#L27"><code>c6x-sched.md.in</code></a>의 <code>define_insn_reservation</code>, <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/config/c6x/c6x.cc#L5481"><code>c6x.cc</code>의 <code>hwloop_optimize</code></a>와 <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/config/c6x/c6x.cc#L4622"><code>c6x_gen_bundles</code></a>.</li>
+        <li>IA-64(EPIC) backend: <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/config/ia64/ia64.cc#L9189"><code>bundling</code></a>과 <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/config/ia64/ia64.cc#L7127"><code>emit_insn_group_barriers</code></a>. 2장의 template·stop bit가 스케줄 뒤 어디서 정해지는지 봅니다.</li>
+      </ol>
+
+      <h3>toy 기계를 GCC 기술 언어로</h3>
+      <p>문서의 reservation 정규식에서 <code>,</code>는 다음 cycle, <code>+</code>는 같은 cycle의 동시 예약, <code>|</code>는 대안, <code>*n</code>은 cycle을 넘기며 n번 반복, <code>nothing</code>은 빈 cycle입니다 <span class="ev ev-src">문서</span>. toy의 <code>Use(r, offset=o, duration=d)</code>는 <code>nothing</code> o개 뒤에 <code>r*d</code>를 붙인 꼴입니다 <span class="ev ev-interp">해석</span>.</p>
+<pre><code>(define_automaton "toy")
+(define_cpu_unit "ld,mul,add,st" "toy")
+(define_insn_reservation "toy_load"  2 (eq_attr "type" "load")  "ld")
+(define_insn_reservation "toy_mul"   3 (eq_attr "type" "mul")   "mul")    ; --mul-interval 1
+(define_insn_reservation "toy_mul3"  3 (eq_attr "type" "mul3")  "mul*3")  ; --mul-interval 3
+(define_insn_reservation "toy_add"   1 (eq_attr "type" "add")   "add")
+(define_insn_reservation "toy_store" 1 (eq_attr "type" "store") "st")</code></pre>
+      <p>여기서도 bank는 들어가지 않습니다. 같은 문서에는 toy와 다른 기본 비용 규칙이 하나 있습니다. 자동기계 기반 기술에서 <code>define_insn_reservation</code>의 latency는 true dependence에만 쓰이고, anti-dependence 비용은 항상 0, output dependence 비용은 두 latency의 차이(음수면 0)입니다 <span class="ev ev-src">문서</span>. toy의 <code>dependencies()</code>는 WAR에도 producer의 전체 latency를 붙입니다. 같은 프로그램이라도 어느 규칙을 쓰느냐에 따라 DAG의 edge 값이 달라지고, 각 규칙이 안전하려면 하드웨어가 피연산자를 언제 읽는지에 대한 전제가 필요합니다.</p>
+
+      <h3>C6x의 SPLOOP 경로</h3>
+      <p>C6x backend는 범용 SMS를 쓰지 않습니다. 옵션 처리에서 <code>flag_modulo_sched</code> 값을 자기 변수에 옮기고 범용 플래그는 0으로 끕니다 <span class="ev ev-src">소스</span>. 대신 hardware loop 처리 중 <code>hwloop_optimize</code>가 자체 modulo 스케줄을 시도합니다. 흐름은 다음과 같습니다 <span class="ev ev-src">소스</span>.</p>
+      <ol>
+        <li>루프 본체를 한 번 스케줄해 끝나는 cycle(<code>loop_earliest</code>)을 얻습니다.</li>
+        <li>load 같은 multi-cycle 명령을 쪼갭니다. 주석은 일반 스케줄에서는 이 분할이 인터럽트 안전하지 않아 분기에만 하지만, SPLOOP에서는 안전하고 이득이라고 설명합니다.</li>
+        <li>unit 요구량 표로 <code>min_ii = res_mii(unit_reqs)</code>를 구하고, <code>max_ii</code>는 <code>loop_earliest</code>와 14 중 작은 값으로 둡니다.</li>
+        <li>본체를 여러 벌 복사한 뒤 <code>sp_ii</code>를 <code>min_ii</code>부터 <code>max_ii</code>까지 올리며 haifa scheduler를 modulo 매개변수로 다시 돌립니다(<a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/config/c6x/c6x.cc#L5631">L5631</a>).</li>
+        <li>성공하면 루프 앞에 <code>sploop</code> 명령을 II와 함께 내보내고(<a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/config/c6x/c6x.cc#L5752">L5752</a>), 모두 실패하면 원래 루프로 되돌립니다.</li>
+      </ol>
+      <p>II 상한을 <code>loop_earliest</code>로 자르는 이유는 계산으로 보입니다. II가 순차 본체 길이 이상이면 반복을 겹쳐도 얻는 것이 없습니다 <span class="ev ev-interp">해석</span>. 14라는 상수의 근거는 코드에 적혀 있지 않습니다. 아래 질문으로 남깁니다.</p>
+
+      <h3>읽으며 답할 질문</h3>
+      <ol>
+        <li>haifa-sched.cc 머리 주석의 tie-break 목록(첫째 “bb 끝까지의 가장 긴 경로”, 둘째 “레지스터 압력 기여가 가장 작은 것” …)을 toy의 우선순위와 비교하세요.</li>
+        <li><code>max_issue</code>는 한 cycle에 여러 insn을 고를 때 DFA 상태를 어떻게 미리 탐색합니까? 4장의 “ready 집합에서 하나씩 넣기”와 무엇이 다릅니까?</li>
+        <li>C6x의 <code>max_ii</code> 상한 14가 ISA의 어떤 제약에서 왔는지 TI 문서에서 근거를 찾으세요. 찾지 못하면 “근거 미확인”으로 남기세요.</li>
+        <li>IA-64의 <code>bundling</code>은 스케줄이 끝난 뒤 template과 stop bit를 정합니까, 스케줄 중에 정합니까? 그 선택이 2장의 encoding 비용과 어떻게 연결됩니까?</li>
+      </ol>
+
+      <div class="callout warn"><span class="label">여기서 추론하지 말 것</span>
+        <p>SMS 공지는 2005년 GCC 4.0 시점의 글입니다. 공지가 적은 한계(“store가 있는 루프”, 기본 꺼짐 등)를 현재 상태로 읽지 마세요. c6x·ia64 같은 backend의 유지 상태는 소스가 존재한다는 사실만으로 알 수 없으니 릴리스 노트로 따로 확인하세요. GCC 문서의 비용 규칙은 GCC가 자동기계 기술에 붙인 기본값이고, 하드웨어 사실이 아닙니다. 대상 기계가 피연산자를 언제 읽는지 확인한 뒤에 적용하세요.</p></div>
+
+      <h2 id="peano">AMD Peano와 MLIR-AIR·MLIR-AIE: 코어 안과 코어 밖</h2>
+      <p><strong>층위</strong>: Peano(Xilinx/llvm-aie)는 AI Engine 코어 하나의 ①③④⑤⑥을 맡고, MLIR-AIR와 MLIR-AIE는 그 위에서 타일·DMA·lock의 순서를 정합니다. 두 층을 함께 읽으면 8·9장의 타일 수준 스케줄과 2–5장의 명령 수준 스케줄이 실제 도구에서 어디서 갈리는지 보입니다.</p>
+
+      <h3>Peano 읽는 순서</h3>
+      <ol>
+        <li><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/PERF_OPT_GUIDE.md"><code>PERF_OPT_GUIDE.md</code></a>의 §7 Software Pipelining, §3 DM Bank Annotations, §2 Restrict Pointers. 사용자에게 공개한 계약이 여기 있습니다.</li>
+        <li><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEHazardRecognizer.h#L164"><code>AIEHazardRecognizer.h</code></a>·<a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEHazardRecognizer.cpp"><code>.cpp</code></a>: <code>ResourceScoreboard&lt;FuncUnitWrapper&gt;</code>, <code>getMemoryBanks</code>, <code>getHazardType</code>.</li>
+        <li><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEMachineScheduler.h#L37"><code>AIEMachineScheduler.h</code></a>·<a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEMachineScheduler.cpp"><code>.cpp</code></a>: <code>AIEPostRASchedStrategy</code>(<code>PostGenericScheduler</code> 상속, inter-block 상태와 slot 수요 추적), <code>AIEPreRASchedStrategy</code>(<code>GenericScheduler</code> 상속).</li>
+        <li><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEInterBlockScheduling.cpp#L83"><code>AIEInterBlockScheduling.cpp</code></a>: post-RA pipeliner가 시도할 II 범위와 고정점 루프. 시작 II는 max(ResMII, <code>-aie-postpipeliner-minii</code>(기본 1))이고, 상한은 <code>-maxii</code> 60, 시도 횟수는 <code>-maxtry-ii</code> 20입니다. 한 II에서 실패하면 같은 II에서 다음 pipeliner 모드(물리 레지스터, 가상 레지스터 등)를 먼저 시도하고, 모든 모드가 실패해야 II를 하나 올립니다 <span class="ev ev-src">소스</span>.</li>
+        <li><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEPostPipeliner.cpp#L1942"><code>AIEPostPipeliner.cpp</code></a>: <code>schedule</code>(L1942), <code>tryApproaches</code>(L1772), <code>solve</code>(L1865), <code>createSolverData</code>(L1875), <code>applySolver</code>(L1911).</li>
+        <li><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIESWPSolver.h#L29"><code>AIESWPSolver.h</code></a>·<a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIESWPSolver.cpp#L51"><code>.cpp</code></a>: 모델 주석, <code>getSolvers</code>, <code>Z3Solver</code>, <code>Z3BinarySolver</code>.</li>
+      </ol>
+
+      <h3>“heuristic 다음 solver”를 소스로 확인하기</h3>
+      <p>이전 조사의 요약은 “Peano는 목표 II에서 heuristic이 실패하면 solver를 쓰고, Z3는 build 설정에 달려 있다”였습니다. 이 요약을 함수 이름으로 확인한 결과는 다음과 같습니다 <span class="ev ev-src">소스</span>.</p>
+      <ul>
+        <li><code>PostPipeliner::schedule(DAG, II, Mode)</code>는 크기 II의 modulo scoreboard를 만들고(<code>Scoreboard.configModulo(II)</code>), II가 RecMII보다 작거나 가상 레지스터 모드에서 <code>computeScarceRegMII()</code>보다 작으면 바로 실패한 뒤, <code>tryApproaches()</code>를 부릅니다.</li>
+        <li><code>tryApproaches()</code>는 heuristic을 차례로 돌립니다. 가상 레지스터 모드라면 <code>tryScarceRangePacking()</code>을 먼저 해 보고, 이어서 설정 표 <code>Heuristics</code>의 항목마다 <code>ConfigStrategy</code>, 그다음 <code>EarlyConsumerStrategy</code>, <code>IterCountSlackStrategy</code>, <code>DeferNthNodeStrategy</code> 순입니다. 모두 실패하고 <code>II == TargetII</code>일 때만 <code>createSolverData()</code>로 문제를 만들어 <code>solve()</code>를 부릅니다. 주석은 “TargetII는 이 II에 도달하려고 시간을 더 써도 된다는 사용자의 허락”이라고 적습니다.</li>
+        <li><code>TargetII</code>는 숨은 옵션 <code>-aie-postpipeliner-target-ii</code>나 루프 metadata의 initiation interval에서 옵니다(L205–212). 사용자 쪽 이름은 가이드의 <code>AIE_TRY_INITIATION_INTERVAL(N)</code>입니다.</li>
+        <li><code>getSolvers()</code>는 <code>#if LLVM_WITH_Z3</code>일 때만 <code>Z3BinarySolver</code>를 목록에 넣고, 아니면 빈 목록을 돌려주며 “No solver supplied since Z3 is not available”을 debug 출력합니다. Z3 지원 여부는 build 설정에 달려 있습니다.</li>
+        <li>solver 모델(헤더 주석)은 명령마다 (stage, modulo cycle)별 이진 변수를 두고, slot마다 한 modulo cycle에 명령 하나, 명령마다 변수 하나만 참, latency는 cycle 식의 차로 표현합니다. <code>SolverData</code>에는 메모리 bank 정보가 들어가고 bank 충돌 제약도 만듭니다.</li>
+        <li><code>applySolver</code>의 주석은 solver가 자원 hazard를 모델링하지 않는다고 밝힙니다. 자원 사용이 명령 cycle에서 offset만큼 떨어져 있어 itinerary를 직접 해석해야 하고, modulo 제약이 어색해지기 때문입니다. 그래서 solver가 답을 내면 cycle만 꺼내 <code>CheckFixedSchedule</code> strategy로 모든 제약을 다시 확인합니다.</li>
+        <li><code>solveModel()</code>은 Z3의 <code>unsat</code>과 <code>unknown</code>을 모두 실패로 돌려줍니다. 시간 제한은 Z3 timeout 매개변수로, 결정적 모드에서는 문제 크기로 예상 시간을 계산해 넘으면 풀지 않습니다.</li>
+      </ul>
+
+      <figure>
+        <svg viewBox="0 0 720 364" role="img" aria-label="Peano post-RA pipeliner의 한 II 시도 흐름: heuristic strategy들이 실패하고 II가 TargetII일 때만 solver를 부르며, solver 답은 CheckFixedSchedule로 다시 검사한다">
+          <defs>
+            <marker id="ar12b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="var(--ink-3)"/>
+            </marker>
+          </defs>
+          <rect x="16" y="18" width="210" height="58" rx="8" fill="var(--surface-2)" stroke="var(--line-2)"/>
+          <text x="121" y="42" text-anchor="middle" font-size="13.5" fill="var(--ink)">II 고정점 루프</text>
+          <text x="121" y="62" text-anchor="middle" font-size="12" fill="var(--ink-2)">max(ResMII, 1)부터, 최대 20회</text>
+          <rect x="262" y="18" width="210" height="58" rx="8" fill="var(--surface-2)" stroke="var(--line-2)"/>
+          <text x="367" y="42" text-anchor="middle" font-size="13.5" fill="var(--ink)">heuristic strategy들</text>
+          <text x="367" y="62" text-anchor="middle" font-size="12" fill="var(--ink-2)">tryApproaches()</text>
+          <rect x="508" y="18" width="196" height="58" rx="8" fill="var(--try-bg)" stroke="var(--try)"/>
+          <text x="606" y="52" text-anchor="middle" font-size="13.5" fill="var(--ink)">성공: 이 II로 확장</text>
+          <line x1="226" y1="47" x2="260" y2="47" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#ar12b)"/>
+          <line x1="472" y1="47" x2="506" y2="47" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#ar12b)"/>
+          <text x="489" y="40" text-anchor="middle" font-size="12" fill="var(--ink-3)">찾음</text>
+          <rect x="262" y="112" width="210" height="50" rx="8" fill="var(--key-bg)" stroke="var(--key)"/>
+          <text x="367" y="142" text-anchor="middle" font-size="13.5" fill="var(--ink)">II == TargetII ?</text>
+          <line x1="367" y1="76" x2="367" y2="110" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#ar12b)"/>
+          <text x="378" y="98" font-size="12" fill="var(--ink-3)">모두 실패</text>
+          <path d="M262,137 L121,137 L121,78" fill="none" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#ar12b)"/>
+          <text x="190" y="129" text-anchor="middle" font-size="12" fill="var(--ink-3)">아니오: 다음 모드,</text>
+          <text x="190" y="153" text-anchor="middle" font-size="12" fill="var(--ink-3)">모두 실패면 II+1</text>
+          <rect x="262" y="196" width="210" height="58" rx="8" fill="var(--surface-2)" stroke="var(--line-2)"/>
+          <text x="367" y="220" text-anchor="middle" font-size="13.5" fill="var(--ink)">SolverData</text>
+          <text x="367" y="240" text-anchor="middle" font-size="12" fill="var(--ink-2)">slot · latency · bank (offset 자원 없음)</text>
+          <line x1="367" y1="162" x2="367" y2="194" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#ar12b)"/>
+          <text x="378" y="183" font-size="12" fill="var(--ink-3)">예</text>
+          <rect x="262" y="286" width="210" height="58" rx="8" fill="var(--surface-2)" stroke="var(--line-2)"/>
+          <text x="367" y="310" text-anchor="middle" font-size="13.5" fill="var(--ink)">Z3BinarySolver</text>
+          <text x="367" y="330" text-anchor="middle" font-size="12" fill="var(--ink-2)">LLVM_WITH_Z3일 때만 존재</text>
+          <line x1="367" y1="254" x2="367" y2="284" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#ar12b)"/>
+          <rect x="508" y="286" width="196" height="58" rx="8" fill="var(--src-bg)" stroke="var(--src)"/>
+          <text x="606" y="310" text-anchor="middle" font-size="13.5" fill="var(--ink)">CheckFixedSchedule</text>
+          <text x="606" y="330" text-anchor="middle" font-size="12" fill="var(--ink-2)">모든 제약 다시 검사</text>
+          <line x1="472" y1="315" x2="506" y2="315" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#ar12b)"/>
+          <text x="489" y="307" text-anchor="middle" font-size="12" fill="var(--ink-3)">sat</text>
+          <line x1="606" y1="286" x2="606" y2="78" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#ar12b)"/>
+          <text x="614" y="190" font-size="12" fill="var(--ink-3)">통과</text>
+          <path d="M262,315 L60,315 L60,78" fill="none" stroke="var(--ink-3)" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#ar12b)"/>
+          <text x="70" y="282" font-size="12" fill="var(--ink-3)">unsat · unknown →</text>
+          <text x="70" y="298" font-size="12" fill="var(--ink-3)">다음 모드 또는 II+1</text>
+          <path d="M606,344 L606,354 L40,354 L40,78" fill="none" stroke="var(--ink-3)" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#ar12b)"/>
+          <text x="614" y="352" font-size="12" fill="var(--ink-3)">거부</text>
+        </svg>
+        <figcaption>그림 12-2. Peano post-RA pipeliner가 한 II를 시도하는 흐름(<code>AIEPostPipeliner.cpp</code>, <code>AIEInterBlockScheduling.cpp</code> 기준). solver는 자원 hazard를 뺀 모델을 stage 수를 고정해 풀고, 최종 판정은 CheckFixedSchedule이 합니다. 실패하면 같은 II에서 다음 레지스터 모드를 먼저 시도합니다. II 상한은 60입니다.</figcaption>
+      </figure>
+
+      <p>이 구조는 toy의 <code>exact.py</code>와 같은 모양입니다. toy도 list scheduler의 해를 incumbent로 두고, 더 짧은 horizon을 완전 탐색하며, 결과를 <code>validate()</code>로 따로 검사합니다. 차이는 탐색 대상입니다. toy는 자기 모델 전체를 탐색하므로 <code>optimal</code>이라는 말을 그 모델 안에서 쓸 수 있습니다(greedy-trap에서 8 대 7) <span class="ev ev-toy">toy</span>. Peano의 solver는 자원 hazard를 뺀 모델을 풀되, stage 수는 NS = MinLength/II로 고정합니다(경계에서는 NS+1까지) <span class="ev ev-src">소스</span>. 그래서 <code>unsat</code>은 그 II·그 NS 조합에서 (완화된 제약으로도) 해가 없다는 뜻일 뿐 다른 NS의 가능성은 남고, <code>sat</code>은 후보일 뿐이어서 CheckFixedSchedule을 통과해야 해가 됩니다 <span class="ev ev-interp">해석</span>. 10장의 상태 구분(optimal·feasible·infeasible·unknown)으로 이 경로의 출력을 다시 분류해 보세요.</p>
+
+      <details class="predict">
+        <summary>먼저 생각해 보기: Z3 없이 빌드한 Peano에서, <code>AIE_TRY_INITIATION_INTERVAL(4)</code>를 단 루프가 II=4의 모든 heuristic에 실패했습니다. 다음에 무슨 일이 일어납니까?</summary>
+        <p><code>II == TargetII</code>이므로 <code>createSolverData()</code>와 <code>solve()</code>까지는 갑니다. 그러나 <code>getSolvers()</code>가 빈 목록을 돌려주므로 <code>solve()</code>는 곧바로 false입니다. <code>tryApproaches()</code>가 실패하면 고정점 루프는 같은 II=4에서 다음 레지스터 모드로 다시 시도하고(그 모드에서도 solver는 비어 있습니다), 모든 모드가 실패해야 II=5로 넘어갑니다. II=5부터는 TargetII가 아니므로 solver를 부르지 않고 heuristic만 돕니다 <span class="ev ev-src">소스</span>. 가이드도 “target II는 보장이 아니다, 달성한 II는 optimization remark로 확인하라”고 적습니다 <span class="ev ev-src">문서</span>. 같은 소스, 같은 pragma라도 build 설정에 따라 결과 II가 달라질 수 있다는 뜻입니다. 성능 보고서에 컴파일러 build 설정을 적어야 하는 이유입니다.</p>
+      </details>
+
+      <p>가이드 §3은 bank를 이렇게 설명합니다. AIE data memory는 bank로 나뉘고 bank마다 cycle당 접근 하나, bundle에는 메모리 slot이 둘(A, B)이며, 두 slot이 같은 bank를 쓰면 하드웨어가 stall을 넣고 pipelined loop에서는 그 stall이 II를 늘립니다. 그래서 포인터에 <code>__aie_dm_resource_a</code> 같은 bank 주석을 달아 컴파일러에 알려 줍니다 <span class="ev ev-src">문서</span>. 한편 <code>AIEHazardRecognizer</code>의 클래스 주석은 이 recognizer가 “interlock 없는 in-order VLIW 스케줄 모델”을 구현하려는 것이라고 적습니다. 같은 파일의 <code>FuncUnitWrapper::blockResources</code> 주석은 “bank 충돌이 나면 하드웨어가 stall하므로 자원을 막을 필요가 없다”고 적고, <code>checkConflict</code>는 메모리 bank 충돌을 여전히 충돌로 판정해 스케줄러가 피하게 합니다 <span class="ev ev-src">소스</span>. 그러니 컴파일러는 대부분의 hazard를 노출 파이프라인처럼 정확성 문제로 다루고, bank 충돌은 피하면 좋지만 놓쳐도 값은 맞는 성능 문제로 다룹니다 <span class="ev ev-interp">해석</span>. 3장에서 “bank 충돌은 의존성이 아니다”라고 한 구분이 여기서 실제 API의 차이로 나타납니다.</p>
+
+      <h3>MLIR-AIR와 MLIR-AIE 읽는 순서</h3>
+      <ol>
+        <li><a href="https://github.com/Xilinx/mlir-air/blob/756e80f4b5468b96f020904185c391371a2298b7/mlir/include/air/Dialect/AIR/AIROpBase.td#L118"><code>AIROpBase.td</code></a>의 <code>air_AsyncToken</code>과 <code>AsyncOpInterface</code>, <a href="https://github.com/Xilinx/mlir-air/blob/756e80f4b5468b96f020904185c391371a2298b7/mlir/include/air/Dialect/AIR/AIR.td#L141"><code>AIR.td</code></a>의 <code>air.launch</code>·<code>segment</code>·<code>herd</code>·<code>execute</code>·<code>wait_all</code>·<code>channel.put</code>·<code>channel.get</code>·<code>dma_memcpy_nd</code>. 대부분 <code>async_dependencies</code>를 받고 <code>async_token</code>을 돌려줍니다.</li>
+        <li><a href="https://github.com/Xilinx/mlir-air/blob/756e80f4b5468b96f020904185c391371a2298b7/mlir/include/air/Transform/Passes.td#L627"><code>air-dependency</code> pass 설명</a>: 비동기 영역 사이의 의존성을 분석해 “스케줄을 위한” 비동기 사건 사이의 관계를 만들고 dot 파일로 그립니다. 구현은 <a href="https://github.com/Xilinx/mlir-air/blob/756e80f4b5468b96f020904185c391371a2298b7/mlir/lib/Transform/AIRDependency.cpp"><code>AIRDependency.cpp</code></a>.</li>
+        <li><a href="https://github.com/Xilinx/mlir-air/blob/756e80f4b5468b96f020904185c391371a2298b7/mlir/lib/Conversion/AIRToAIEPass.cpp#L2704"><code>AIRToAIEPass.cpp</code></a>: <code>LowerAIRExecutePattern</code>(L2704, <code>air.execute</code>의 의존성을 <code>air.wait_all</code>로 남기고 본문을 펼침), <code>lowerScfAirTokens</code>(L2943), <code>LowerAIRPingPongPattern</code>(L4503), <code>allocateCoreLocksPerMemcpyOp</code>(L7990), <code>generateDmaBdProgram</code>(L8199), <code>lowerAIRMemcpyOp</code>(L9683). lock 쌍은 <a href="https://github.com/Xilinx/mlir-air/blob/756e80f4b5468b96f020904185c391371a2298b7/mlir/lib/Conversion/AIRToAIESchedulingUtils.cpp#L1432"><code>DMAAllocator::getLockForDMA</code></a>가 고릅니다.</li>
+        <li>MLIR-AIE <a href="https://github.com/Xilinx/mlir-aie/blob/bb5bda7ace16812ffd7ee09b1799389eede393bc/include/aie/Dialect/AIE/IR/AIEOps.td#L1844"><code>AIEOps.td</code></a>의 <code>aie.lock</code>, <code>aie.use_lock</code>, <code>aie.dma_bd</code>, <code>aie.next_bd</code>, <code>aie.objectfifo.acquire</code>·<code>release</code>. <code>use_lock</code> 설명은 AIE1 lock이 이진 lock이고 AIE2 lock은 counting semaphore이며, <code>AcquireGreaterEqual</code>(AIE2)은 값이 주어진 값 이상이 될 때까지 막은 뒤 그만큼 빼고, <code>Release</code>(AIE2)는 더한다고 정의합니다 <span class="ev ev-src">소스</span>. objectFifo를 lock과 BD로 낮추는 코드는 이 snapshot에서 <a href="https://github.com/Xilinx/mlir-aie/blob/bb5bda7ace16812ffd7ee09b1799389eede393bc/lib/Dialect/AIE/Transforms/AIEObjectFifoLowerCores.cpp"><code>AIEObjectFifoLowerCores.cpp</code></a>와 <a href="https://github.com/Xilinx/mlir-aie/blob/bb5bda7ace16812ffd7ee09b1799389eede393bc/lib/Dialect/AIE/Transforms/AIEObjectFifoLowerDMAs.cpp"><code>AIEObjectFifoLowerDMAs.cpp</code></a>로 나뉘어 있습니다.</li>
+      </ol>
+
+      <h3>워크시트: 논리 token 하나를 lock까지 따라가기</h3>
+      <p><code>allocateCoreLocksPerMemcpyOp</code>는 channel put/get마다 코어 쪽 <code>aie.use_lock</code> acquire와 release를 버퍼 접근 앞뒤에 넣습니다. 어느 lock을 acquire하고 어느 lock을 release할지는 전송 방향으로 정합니다. 타일로 들어오는 전송(S2MM)이면 <code>getLockForDMA</code>가 돌려준 쌍의 첫째를 acquire하고 둘째를 release하며, 나가는 전송(MM2S)이면 반대입니다 <span class="ev ev-src">소스</span>. DMA 쪽 BD 체인은 <code>generateDmaBdProgram</code>이 같은 쌍을 써서 만듭니다. 이 구조를 counting semaphore 두 개로 버퍼 B칸을 보호하는 일반 패턴에 맞추어 보면 아래 표가 됩니다. 표는 해석이며, lock 번호와 초기값은 실제 IR에서 확인해야 합니다 <span class="ev ev-interp">해석</span>.</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>사건</th><th>DMA 쪽 (S2MM, 생산)</th><th>코어 쪽 (소비)</th><th>8장 용어</th></tr></thead>
+          <tbody>
+            <tr><td>빈 칸 확보</td><td>“빈 칸” lock acquire ≥ 1</td><td></td><td>버퍼 재사용 의존 T(k)→L(k+B)</td></tr>
+            <tr><td>데이터 기록</td><td><code>aie.dma_bd</code> 전송</td><td></td><td>L(k) 실행</td></tr>
+            <tr><td>채움 알림</td><td>“찬 칸” lock release +1</td><td></td><td>데이터 준비 의존 L(k)→T(k)</td></tr>
+            <tr><td>데이터 사용</td><td></td><td>“찬 칸” lock acquire ≥ 1, 계산</td><td>T(k) 실행</td></tr>
+            <tr><td>칸 반납</td><td></td><td>“빈 칸” lock release +1</td><td>T(k)가 버퍼를 놓음</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>초기값을 “빈 칸”=B, “찬 칸”=0으로 두면 생산자는 소비자보다 최대 B칸 앞설 수 있습니다. 8장의 B ≥ ⌈H/II⌉ 조건이 이 초기값 B에 걸리는 셈입니다 <span class="ev ev-interp">해석</span>. 실습 순서는 다음과 같습니다.</p>
+      <ol>
+        <li>mlir-air의 <code>programming_examples</code>나 <code>test</code>에서 <code>air.channel.put</code>·<code>get</code>이 있는 작은 matmul 예제를 고릅니다.</li>
+        <li><code>air-dependency</code> 뒤의 IR에서 token edge 하나를 고릅니다. 예를 들어 <code>%t1 = air.channel.get async [%t0] …</code>를 기다리는 코어 계산입니다.</li>
+        <li><code>air-to-aie</code> 뒤의 IR에서 그 버퍼 주변의 <code>aie.use_lock</code>과 <code>aie.dma_bd</code>를 찾아 위 표의 각 칸에 lock 이름, 초기값, acquire 값, release 값을 적습니다.</li>
+        <li>질문에 답합니다. 논리 token edge 하나가 lock 몇 개로 바뀌었습니까? 버퍼 재사용 의존은 어느 lock이 표현합니까? ping-pong(B=2)은 IR의 어디서 보입니까(<code>LowerAIRPingPongPattern</code>)? token을 지웠을 때 사라진 lock이 “빈 칸” 쪽이라면 어떤 버그가 납니까?</li>
+      </ol>
+
+      <h3>읽으며 답할 질문</h3>
+      <ol>
+        <li><code>tryApproaches()</code>의 strategy를 실행 순서대로 적고, 각 strategy가 무엇을 바꾸는지(우선순위, 늦춰 놓기, stage 여유) 한 줄씩 쓰세요.</li>
+        <li>solver 모델이 표현하는 제약(slot, latency, loop-carried latency, bank)과 빠진 제약(offset 자원)을 표로 만들고, 빠진 이유를 <code>applySolver</code> 주석에서 인용하세요.</li>
+        <li>가이드는 <code>AIE_LOOP_RANGE</code>의 최솟값이 stage 수 NS의 상한을 정하며, 실제 trip count보다 크게 주면 “프로그램이 틀린다”고 적습니다. 5장의 prologue·epilogue로 그 이유를 설명하세요.</li>
+        <li>가이드는 pre-RA pipeliner(범용 <code>MachinePipeliner</code>)와 post-RA pipeliner 중 어느 쪽이 쓰였는지 “보장이 없다”고 적습니다. 6장의 phase ordering 관점에서 두 pipeliner가 각각 피하는 위험은 무엇입니까?</li>
+        <li><code>computeScarceRegMII()</code>는 ResMII·RecMII 말고 세 번째 하한입니다. 무엇을 세는지 소스에서 찾고 6장의 MaxLive 하한과 비교하세요.</li>
+      </ol>
+
+      <div class="callout warn"><span class="label">여기서 추론하지 말 것</span>
+        <p>solver 경로가 있다고 Peano가 모든 루프를 최적으로 푼다고 보지 마세요. solver는 사용자가 지정한 TargetII 한 값에서만, Z3를 넣어 빌드했을 때만 돌고, 완화 모델을 풉니다. 가이드의 조언(restrict, bank 주석, pragma)은 AIE 세대와 주석 계약을 확인한 뒤에 옮겨야 합니다. <code>restrict</code>는 alias를 없애는 명령이 아니라 프로그래머가 지켜야 할 약속이며, 틀리면 결과가 틀립니다. MLIR-AIR의 token은 프로그램 순서 제약이고 cycle을 정하지 않습니다. MLIR-AIR 논문이 보고한 matmul 계산 효율(최대 78.7%) <span class="ev ev-paper">논문</span>을 코어 VLIW 스케줄러의 품질 지표로 읽지 마세요. mlir-aie는 빠르게 바뀌어, 이 snapshot에서도 objectFifo 낮추기가 2026년 저작권 표기를 단 새 파일들로 나뉘어 있습니다.</p></div>
+
+      <h2 id="industry">TI·Gaudi·Groq·TPU 공개 자료</h2>
+      <p>네 자료는 성격이 다릅니다. TI는 컴파일러 사용자 문서, Gaudi는 오래된 공개 소스, Groq와 TPU는 아키텍처 논문과 발표입니다. 무엇을 확인할 수 있고 무엇을 확인할 수 없는지가 자료마다 다르므로, 각 항목에 그 경계를 함께 적습니다.</p>
+
+      <h3>TI C7000: 소프트웨어 파이프라인 보고서 읽기</h3>
+      <p><strong>층위</strong>: ⑦ 진단. <a href="https://software-dl.ti.com/codegen/docs/c7000/optimization_guide/5_understand_opt/compopt_under_pipelining.html">TI C7000 최적화 가이드의 SWP 절</a>은 컴파일러가 assembly에 남기는 “Software Pipeline Information” 주석 블록을 항목별로 설명합니다. 문서의 두 예시를 이어 붙여 발췌하면 다음과 같습니다. <code>...</code>와 <code>. . .</code>는 생략 표시입니다 <span class="ev ev-src">문서</span>.</p>
+<pre><code>;*      Loop Carried Dependency Bound(^) : 2
+;*      Unpartitioned Resource Bound     : 12
+;*      Partitioned Resource Bound       : 12 (pre-sched)
+...
+;*      Searching for software pipeline schedule at ...
+;*        ii = 12 Cannot allocate machine registers
+. . .
+;*        ii = 12 Register is live too long
+;*        ii = 13 Schedule found with 3 iterations in parallel</code></pre>
+      <p>문서에 따르면 Loop Carried Dependency Bound는 반복 간 의존 경로 때문에 생기는 최소 ii이고, 그 경로의 명령에 <code>^</code>가 붙습니다. Unpartitioned Resource Bound는 명령을 A·B 두 datapath 측에 나누기 전의 자원 하한, Partitioned Resource Bound는 나눈 뒤의 하한(스케줄 전·후)입니다. 시작 ii는 앞의 것과 나눈 뒤 자원 하한 중 큰 값이고, 그 ii에서 실패하면 늘립니다. “iterations in parallel”은 정상 상태 kernel에서 동시에 진행 중인 반복 수입니다. 주석 블록은 이 밖에 “Minimum safe iteration count”, “Redundant loop generated”, 측별 기능 유닛 표와 <code>.X cross paths</code>, <code>Bound(.L .S .LS)</code>를 보여 줍니다 <span class="ev ev-src">문서</span>.</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>TI 보고서 항목</th><th>이 교재의 개념</th><th>toy에서</th></tr></thead>
+          <tbody>
+            <tr><td>Loop Carried Dependency Bound</td><td>RecMII (5장)</td><td><code>modulo --kernel recurrence</code>: RecMII 3, II=3 <span class="ev ev-toy">toy</span></td></tr>
+            <tr><td>Partitioned Resource Bound</td><td>ResMII. 측 배정이 자원 종류를 바꾼 뒤의 값</td><td><code>modulo --mul-interval 3</code>: ResMII 3 <span class="ev ev-toy">toy</span></td></tr>
+            <tr><td>ii = 12 Register is live too long</td><td>값의 수명 &gt; II, MVE·rotating register (5·6장)</td><td>toy에는 MVE가 없습니다. modulo 위젯의 <strong>MVE 배수</strong>로 확인</td></tr>
+            <tr><td>Schedule found with N iterations in parallel</td><td>stage 수</td><td>⌊max s / II⌋ + 1로 계산</td></tr>
+            <tr><td>Minimum safe iteration count, Redundant loop</td><td>trip count가 stage 수보다 작을 때의 대비</td><td>toy에는 없음. Peano의 <code>AIE_LOOP_RANGE</code>와 같은 문제를 다루지만 책임이 반대입니다. TI는 컴파일러가 대비 루프를 만들고, Peano는 사용자가 하한을 약속하며 틀리면 결과가 틀립니다</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>세 구현이 같은 문제를 다른 문장으로 보고합니다. TI는 “ii = 13 Schedule found with 3 iterations in parallel”, LLVM은 “Schedule found with Initiation Interval: …, MaxStageCount: …”, Peano 가이드는 optimization remark로 달성 II를 확인하라고 합니다. 가속기 컴파일러가 사용자에게 무엇을 보고해야 하는지 정할 때 TI 보고서는 좋은 출발점입니다 <span class="ev ev-interp">해석</span>. 하한 두 개, 시도한 ii마다의 실패 이유, 최종 ii와 stage 수, trip count 조건이 모두 들어 있습니다.</p>
+      <h4>읽으며 답할 질문</h4>
+      <ol>
+        <li>“Cannot allocate machine registers”와 “Register is live too long”은 각각 어느 단계의 실패입니까? 6장의 phase ordering 그림 위에 표시하세요.</li>
+        <li>Partitioned Resource Bound가 스케줄 뒤에 커지는 경우를 문서는 “스케줄이 명령을 더하기 때문”이라고 설명합니다. 어떤 명령이 더해질 수 있습니까?</li>
+        <li>측(A/B) 배정은 일곱 칸 중 어디에 들어갑니까? 우리 가속기에 같은 구조(예: 벡터 레지스터 파일이 둘)가 있다면 어떤 하한을 보고해야 합니까?</li>
+      </ol>
+
+      <h3>Intel Gaudi: tpc_llvm 2022 snapshot</h3>
+      <p><strong>층위</strong>: ①③④⑤⑥. <a href="https://github.com/HabanaAI/tpc_llvm/tree/7f67b4e2d2ff8b366661d7f1abef33b55a5d5369">HabanaAI/tpc_llvm</a>의 이 commit은 2022-06-06의 “[LLVM-12] Upgrade LLVM10.0.0 to LLVM12.0.0 and adding Greco and Gaudi2 devices”입니다 <span class="ev ev-src">소스</span>. <code>llvm/lib/Target/TPC</code>에서 볼 파일은 다음과 같습니다.</p>
+      <ul>
+        <li><code>TPCVLIWPacketizer.cpp</code>, <code>TPCMachineScheduler.cpp</code>, <code>TPCHazardRecognizer.cpp</code>, <code>TPCSchedule.td</code>: LLVM 범용 부품 위의 target 배선.</li>
+        <li><a href="https://github.com/HabanaAI/tpc_llvm/blob/7f67b4e2d2ff8b366661d7f1abef33b55a5d5369/llvm/lib/Target/TPC/TPCSoftwareLoopPipelining.cpp"><code>TPCSoftwareLoopPipelining.cpp</code></a>: 머리 주석은 이 pass가 가장 안쪽 루프를 pipelining한다고 적습니다.</li>
+        <li><a href="https://github.com/HabanaAI/tpc_llvm/blob/7f67b4e2d2ff8b366661d7f1abef33b55a5d5369/llvm/lib/Target/TPC/TPCLatencyResolver.cpp#L436"><code>TPCLatencyResolver.cpp</code></a>: <code>getRequiredDistance</code>는 “latency 규칙과 기타 하드웨어 제약 때문에 두 bundle 명령 사이에 필요한 거리(cycle)”를 돌려주고, <code>resolveBlockLatency</code>는 “거리 요구가 충족되지 않으면 명령 사이에 NOP을 넣는다”고 적습니다. 블록 경계를 넘는 경우는 <code>resolveCrossBlockLatency</code>가 맡습니다 <span class="ev ev-src">소스</span>.</li>
+        <li><a href="https://github.com/HabanaAI/tpc_llvm/blob/7f67b4e2d2ff8b366661d7f1abef33b55a5d5369/llvm/lib/Target/TPC/TPCInstrCompress.cpp#L26"><code>TPCInstrCompress.cpp</code></a>: 숨은 옵션 <code>-tpc-compress</code>(“Enable compressed instruction format”).</li>
+        <li><code>latenciesGen1.cpp</code>–<code>latenciesGen4.cpp</code>: 세대별 latency 표를 파일로 나눈 구조.</li>
+      </ul>
+      <p>스케줄 뒤에 거리 요구를 검사해 NOP을 넣는 pass가 따로 있다는 것은, 이 기계에서 latency를 지키는 책임이 소프트웨어에 있다는 단서입니다. 2장의 노출 파이프라인 계약에 가깝습니다 <span class="ev ev-interp">해석</span>.</p>
+      <h4>읽으며 답할 질문</h4>
+      <ol>
+        <li><code>resolveCrossBlockLatency</code>는 분기 대상 블록의 첫 명령까지의 거리를 어떻게 셉니까? 7장의 영역 경계와 2장의 multi-cycle NOP으로 설명하세요.</li>
+        <li>세대별 latency 파일은 일곱 칸 중 ①에 속합니다. 같은 컴파일러가 여러 세대를 지원할 때 기계 모델을 나누는 방식의 장단점을 적으세요.</li>
+        <li><code>TPCInstrCompress.cpp</code>는 이미 만들어진 bundle(<code>isBundle</code>, <code>isInsideBundle</code>)을 입력으로 받습니다. 그렇다면 스케줄러는 encoding 비용을 알고 결정합니까, 모르고 결정합니까? <a href="13-research.html#questions">13장 열린 질문 4</a>와 연결해 보세요.</li>
+      </ol>
+      <div class="callout warn"><span class="label">여기서 추론하지 말 것</span>
+        <p>이 snapshot은 2022년 LLVM 12 기반입니다. 현재 <a href="https://docs.habana.ai/en/latest/TPC/index.html">Gaudi SDK의 TPC 문서</a>가 설명하는 컴파일러와 같은 revision이라고 볼 근거는 없습니다. 지원 장치 이름과 latency 표도 그 시점의 것입니다.</p></div>
+
+      <h3>Groq TSP: 전부 정적으로 정하는 기계</h3>
+      <p><strong>층위</strong>: 기계 전체의 계약(①)과 그 결과로 커지는 컴파일러의 책임. <a href="https://doi.org/10.1109/ISCA45697.2020.00023">Abts et al., “Think Fast: A Tensor Streaming Processor (TSP) for Accelerating Deep Learning Workloads,” ISCA 2020</a>의 초록은 TSP를 메모리 유닛과 벡터·행렬 유닛을 번갈아 배치한 “functionally-sliced” 마이크로아키텍처로 소개합니다. 결정적 실행을 위해 arbiter와 cache 같은 “reactive” 요소를 하드웨어에서 모두 없앴고, producer-consumer stream 프로그래밍 모델을 쓴다고 적습니다 <span class="ev ev-paper">논문</span>. 하드웨어가 시점을 조정해 주지 않으므로, 연산마다 어느 유닛에서 몇 cycle에 실행할지를 컴파일러가 정해야 합니다. 13장의 TauLang이 바로 이 조건을 언어와 ILP로 다룹니다.</p>
+      <h4>읽으며 답할 질문</h4>
+      <ol>
+        <li>논문 본문에서 명령이 slice별로 어떻게 공급되는지 찾고, 4-slot packet ISA의 “한 cycle에 한 bundle”과 같은 구조인지 판정하세요.</li>
+        <li>값이 stream을 따라 이동하는 데 걸리는 cycle을 컴파일러가 어떻게 아는지 찾으세요. 2장의 EQ 모델과 비교하세요.</li>
+        <li>외부(호스트, 칩 간 통신)와의 동기화는 어디서 일어납니까? 9장의 정적 블록과 flag 구조로 설명할 수 있습니까?</li>
+      </ol>
+
+      <h3>Google TPU: 코어는 VLIW, 메모리는 비동기</h3>
+      <p><strong>층위</strong>: ①과 9장의 동기화 계약. <a href="https://hc32.hotchips.org/assets/program/conference/day2/HotChips2020_ML_Training_Google_Norrie_Patil.v01.pdf">Hot Chips 32(2020)의 TPUv2/v3 발표</a>는 TPU 코어의 Scalar Unit이 322비트 VLIW bundle을 가져와 해독한다고 소개합니다. bundle에는 scalar slot 2개, vector slot 4개(그중 2개는 load/store), matrix slot 2개(push, pop), misc slot 1개, 즉치값 6개가 있습니다. 메모리 쪽 슬라이드는 SRAM scratchpad에 대한 load/store가 “코어 안에서 예측 가능한 스케줄”을 주고, 코어는 sync flag에서 stall할 수 있으며, HBM은 비동기 DMA로 접근하고 완료를 sync flag로 알린다고 적습니다 <span class="ev ev-paper">발표</span>. <a href="https://doi.org/10.1109/ISCA52012.2021.00010">Jouppi et al., “Ten Lessons From Three Generations Shaped Google’s TPUv4i,” ISCA 2021</a>의 초록은 교훈 가운데 하나로 “특히 VLIW 도메인 특화 아키텍처에서는 컴파일러 호환성이 바이너리 호환성보다 중요하다”를 듭니다 <span class="ev ev-paper">논문</span>.</p>
+      <h4>읽으며 답할 질문</h4>
+      <ol>
+        <li>슬라이드의 구조를 9장의 “정적 블록 + 완료 flag”로 그려 보세요. 정적인 부분과 동적인 부분의 경계는 어디입니까?</li>
+        <li>sync flag를 기다리는 명령은 어느 slot에서 발행됩니까? 슬라이드로 답할 수 없다면 “공개 자료로 확인 불가”로 적으세요.</li>
+        <li>“컴파일러 호환성”을 지키려면 컴파일러의 기계 모델(①)은 세대마다 어떻게 관리되어야 합니까? Gaudi의 세대별 latency 파일과 비교하세요.</li>
+      </ol>
+      <div class="callout warn"><span class="label">여기서 추론하지 말 것</span>
+        <p>발표 슬라이드와 초록은 ISA 명세가 아닙니다. slot 개수에서 latency나 encoding 규칙을 추측하지 마세요. 네 자료 어디에서도 서로 다른 ISA의 성능 순위를 끌어낼 수 없습니다. 각 자료가 보고한 숫자는 그 기계, 그 작업 부하, 그 시점의 조건에서만 의미가 있습니다.</p></div>
+
+      <h2 id="plan">2주 읽기 계획, 확인 문제, toy 실습</h2>
+      <p>처음 질문으로 돌아가면, “Hexagon 명령 I와 J가 같은 packet에 들어가는가”는 이제 칸별로 나눠 물을 수 있습니다. ①에서 두 명령의 itinerary가 어느 slot을 쓰는지, ③에서 생성된 DFA에 전이가 있는지, ②와 target 규칙에서 의존성이 <code>.new</code> 같은 예외로 풀리는지, ⑥에서 packetizer 뒤의 pass가 packet을 다시 바꾸는지입니다. 다른 코드베이스도 같은 칸으로 묻되, 칸마다 그 구현이 믿는 계약이 toy와 같은지를 먼저 확인합니다.</p>
+      <p>하루 두세 시간을 가정한 계획입니다. 날마다 남길 산출물을 정해 두면 읽은 것이 일곱 칸 표로 쌓입니다.</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>날</th><th>읽을 것</th><th>남길 것</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td>이 장의 일곱 칸 표, toy <code>model.py</code>·<code>schedule.py</code></td><td>toy 함수 → 역할 표(자기 말로)</td></tr>
+            <tr><td>2</td><td>LLVM <code>TargetSchedule.td</code>, <code>TargetItinerary.td</code>, <code>MCSchedule.h</code> 주석</td><td>toy 기계를 SchedWriteRes와 itinerary 두 형식으로 옮긴 초안</td></tr>
+            <tr><td>3</td><td><code>buildSchedGraph</code>, <code>ScheduleHazardRecognizer.h</code>, <code>SchedBoundary</code>, <code>tryCandidate</code></td><td><code>tryCandidate</code> 비교 순서 목록, WAR latency 비교</td></tr>
+            <tr><td>4</td><td>CodeGenerator 문서, <code>DFAPacketizer.h</code>, Hexagon pass 설정</td><td>Hexagon에서 packet이 정해지는 경로 그림</td></tr>
+            <tr><td>5</td><td><code>HexagonVLIWPacketizer.cpp</code>, <code>VLIWMachineScheduler.cpp</code></td><td>Hexagon 질문 1–4의 답</td></tr>
+            <tr><td>6</td><td><code>MachinePipeliner.cpp</code>(<code>schedule</code>→<code>schedulePipeline</code>), <code>ModuloSchedule.h</code></td><td>toy <code>modulo_schedule</code> 대응표와 remark 표</td></tr>
+            <tr><td>7</td><td>1주 차 복습. 가능하면 LLVM을 빌드해 <code>-pass-remarks=pipeliner -pass-remarks-analysis=pipeliner</code> 출력 보기(선택)</td><td>1주 차 일곱 칸 표 완성본</td></tr>
+            <tr><td>8</td><td>GCC pipeline description 문서, haifa-sched·modulo-sched 머리 주석</td><td>toy 기계의 <code>define_insn_reservation</code> 버전, 비용 규칙 비교</td></tr>
+            <tr><td>9</td><td>GCC c6x <code>hwloop_optimize</code>, ia64 <code>bundling</code></td><td>SPLOOP 경로 요약, max_ii 14의 근거 조사</td></tr>
+            <tr><td>10</td><td>Peano <code>PERF_OPT_GUIDE.md</code> §2·3·7, <code>AIEHazardRecognizer</code></td><td>정확성 hazard와 성능 hazard 분류표</td></tr>
+            <tr><td>11</td><td><code>AIEPostPipeliner.cpp</code>, <code>AIESWPSolver.*</code>, <code>AIEInterBlockScheduling.cpp</code></td><td>그림 12-2를 자기 손으로 다시 그리기, solver 제약표</td></tr>
+            <tr><td>12</td><td>MLIR-AIR <code>AIR.td</code>, <code>air-dependency</code>, <code>AIRToAIEPass.cpp</code>, MLIR-AIE <code>use_lock</code>·<code>dma_bd</code></td><td>token→lock 워크시트</td></tr>
+            <tr><td>13</td><td>TI SWP 가이드, tpc_llvm latency resolver·compress, TPU 발표, TSP 초록</td><td>우리 컴파일러가 출력해야 할 진단 항목 목록</td></tr>
+            <tr><td>14</td><td>종합</td><td>가속기용 일곱 칸 설계 메모 1쪽: 칸마다 “공개 구현 X처럼 / X와 다르게, 이유”</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>확인 문제</h3>
+      <details class="predict">
+        <summary>1. 다음을 ①기계 모델과 ③hazard 검사로 나누세요: <code>ReleaseAtCycles</code>, <code>DFAPacketizer::canReserveResources</code>, <code>define_insn_reservation</code>, <code>HexagonHazardRecognizer::getHazardType</code>, toy <code>Use(duration=3)</code>, toy <code>fits()</code>.</summary>
+        <p>①: <code>ReleaseAtCycles</code>, <code>define_insn_reservation</code>, toy <code>Use(duration=3)</code>. 모두 사실의 선언입니다. ③: <code>canReserveResources</code>, <code>getHazardType</code>, toy <code>fits()</code>. 모두 부분 스케줄에 대한 질의입니다. GCC는 ①에서 ③을 자동으로 생성하고(genautomata), LLVM packetizer는 build 때 itinerary에서 DFA 표를 생성합니다. 두 칸을 나눠 두면 “선언이 틀렸는가, 질의가 틀렸는가”를 따로 시험할 수 있습니다.</p>
+      </details>
+      <details class="predict">
+        <summary>2. toy의 기본 <code>modulo</code> 결과(II=1, s={L:0, M:2, A:5, S:6})를 TI 보고서 형식으로 쓴다면 “Loop Carried Dependency Bound”, 자원 하한, “iterations in parallel”은 각각 얼마입니까? <code>--shared-memory</code>이면?</summary>
+        <p>기본: 반복 간 의존이 없으므로 RecMII 0, 자원 하한 1, II=1 <span class="ev ev-toy">toy</span>. 반복 i는 cycle i부터 i+6까지 발행하므로 cycle t에는 t−6부터 t까지 일곱 반복이 진행 중입니다. ⌊6/1⌋+1 = 7 <span class="ev ev-calc">계산</span>. shared: II=2, s={L:0, M:2, A:5, S:7}, ResMII 2 <span class="ev ev-toy">toy</span>. ⌊7/2⌋+1 = 4 <span class="ev ev-calc">계산</span>. 같은 루프라도 bank 배치 하나로 II와 stage 수가 함께 바뀝니다.</p>
+      </details>
+      <details class="predict">
+        <summary>3. Peano의 solver가 <code>sat</code>을 냈는데 결과가 거부될 수 있는 이유는 무엇이고, toy의 어느 구조와 같습니까?</summary>
+        <p>solver 모델은 offset이 있는 자원 hazard를 뺀 완화 모델이라, solver의 해가 실제 자원 제약을 어길 수 있습니다. 또 stage 수 NS를 고정해 풀므로 <code>unsat</code>도 “이 II·이 NS에서는 없음”까지만 말합니다. 그래서 <code>CheckFixedSchedule</code>이 모든 제약을 다시 확인합니다 <span class="ev ev-src">소스</span>. toy에서는 scheduler(<code>list_schedule</code>, <code>exact_schedule</code>, <code>modulo_schedule</code>)와 검사기(<code>validate</code>, <code>validate_modulo</code>)를 분리한 구조가 같습니다. 차이는 toy의 완전 탐색이 완화 없이 같은 모델을 쓴다는 점입니다(11장).</p>
+      </details>
+      <details class="predict">
+        <summary>4. MLIR-AIR 예제를 고치다가 token edge 하나를 지웠더니 <code>air-to-aie</code> 뒤 lock 하나가 사라졌습니다. 사라진 것이 “빈 칸” lock이라면 어떤 버그가 날 수 있고, toy에서는 어떤 명령으로 같은 현상을 봅니까?</summary>
+        <p>버퍼 재사용 의존이 사라져 DMA가 소비자가 아직 읽는 칸을 덮어쓸 수 있습니다. toy의 <code>accelerator --drop-reuse</code>는 엔진 충돌 없이도 <code>REJECTED: buffer lifetime conflict T0, L2: [('x0', 'r', 'w')]</code>로 거부됩니다 <span class="ev ev-toy">toy</span>. 실제 하드웨어에는 이런 검사가 없으므로, jitter가 작을 때는 우연히 맞고 커지면 틀리는 버그가 됩니다. 8장의 두 edge 구분이 여기서 lock 두 종류로 나타납니다.</p>
+      </details>
+      <details class="predict">
+        <summary>5. 어떤 공개 구현에서 latency 위반을 막는 NOP 삽입 pass를 찾았고, 다른 구현에서 hazard recognizer가 <code>Hazard</code>(stall)만 돌려주는 것을 찾았습니다. 두 기계의 계약은 2장 용어로 각각 무엇에 가깝습니까?</summary>
+        <p>첫째는 latency를 소프트웨어가 지켜야 하는 노출 파이프라인에 가깝고(예: tpc_llvm의 <code>TPCLatencyResolver</code>), 둘째는 하드웨어가 stall로 막는 interlock에 가깝습니다 <span class="ev ev-interp">해석</span>. 실제 기계는 섞여 있습니다. Peano처럼 대부분은 노출로 다루고 bank 충돌만 stall인 경우도 있습니다. 그래서 “이 기계는 interlock이 있다/없다”보다 “어느 hazard가 어느 쪽인가”를 표로 적어야 합니다.</p>
+      </details>
+
+      <div class="callout try"><span class="label">toy에서 해 보기</span>
+        <p><code>python3 -m vliw_lab modulo</code>, <code>modulo --mul-interval 3</code>, <code>modulo --max-stages 4</code>, <code>modulo --max-stages 3</code>, <code>modulo --max-ii 1 --max-stages 2</code>를 차례로 실행하고, 출력의 <code>status</code>·<code>ii</code>·<code>rate_optimal</code>을 이 장의 remark 표 옆에 적으세요. 이어서 <code>compile examples/greedy-trap.json --algorithm exact --budget 0</code>과 <code>accelerator --drop-reuse</code>를 실행해 Peano의 solver 경로와 MLIR-AIR의 lock 워크시트에 대응시켜 보세요. <a href="14-lab.html#exercises">14장의 기본 과제</a>와 함께 하면 좋습니다.</p></div>
+
+
+      <h2 id="refs">참고 자료</h2>
+      <ol class="refs">
+        <li>LLVM Project. <a href="https://llvm.org/docs/CodeGenerator.html#vliw-packetizer">The LLVM Target-Independent Code Generator: VLIW Packetizer</a>. 소스 문서: <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/docs/CodeGenerator.md">llvm/docs/CodeGenerator.md @ 2d75ce3c</a>.</li>
+        <li>llvm-project @ 2d75ce3c: <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/Target/TargetSchedule.td">TargetSchedule.td</a>, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/MC/MCSchedule.h">MCSchedule.h</a>, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/ScheduleDAGInstrs.cpp">ScheduleDAGInstrs.cpp</a>, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachineScheduler.cpp">MachineScheduler.cpp</a>, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/DFAPacketizer.cpp">DFAPacketizer.cpp</a>, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachinePipeliner.cpp">MachinePipeliner.cpp</a>, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/ModuloSchedule.cpp">ModuloSchedule.cpp</a>, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/WindowScheduler.cpp">WindowScheduler.cpp</a>, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/VLIWMachineScheduler.cpp">VLIWMachineScheduler.cpp</a>.</li>
+        <li>llvm-project @ 2d75ce3c, Hexagon: <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonVLIWPacketizer.cpp">HexagonVLIWPacketizer.cpp</a>, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonHazardRecognizer.cpp">HexagonHazardRecognizer.cpp</a>, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonMachineScheduler.cpp">HexagonMachineScheduler.cpp</a>, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonTargetMachine.cpp">HexagonTargetMachine.cpp</a>, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonGlobalScheduler.cpp">HexagonGlobalScheduler.cpp</a>.</li>
+        <li>GCC Internals. <a href="https://gcc.gnu.org/onlinedocs/gccint/Processor-pipeline-description.html">Specifying processor pipeline description</a>. GCC 소스 @ <a href="https://github.com/gcc-mirror/gcc/tree/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc">a2a11abf</a>: haifa-sched.cc, sched-deps.cc, genautomata.cc, modulo-sched.cc, config/c6x, config/ia64.</li>
+        <li>GCC. <a href="https://gcc.gnu.org/news/sms.html">SMS — Swing Modulo Scheduling in GCC</a> (2005 공지). 원 논문: J. Llosa, A. González, E. Ayguadé, M. Valero, “Swing Modulo Scheduling: A Lifetime-Sensitive Approach,” PACT 1996.</li>
+        <li>Xilinx/llvm-aie @ <a href="https://github.com/Xilinx/llvm-aie/tree/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE">152bedac</a>: AIEMachineScheduler, AIEHazardRecognizer, AIEInterBlockScheduling, AIEPostPipeliner, AIESWPSolver, <a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/PERF_OPT_GUIDE.md">PERF_OPT_GUIDE.md</a>.</li>
+        <li>Xilinx/mlir-air @ <a href="https://github.com/Xilinx/mlir-air/tree/756e80f4b5468b96f020904185c391371a2298b7">756e80f4</a>; Xilinx/mlir-aie @ <a href="https://github.com/Xilinx/mlir-aie/tree/bb5bda7ace16812ffd7ee09b1799389eede393bc">bb5bda7a</a>. E. Wang et al., <a href="https://arxiv.org/abs/2510.14871">“From Loop Nests to Silicon: Mapping AI Workloads onto AMD NPUs with MLIR-AIR,”</a> arXiv:2510.14871 (2025).</li>
+        <li>Texas Instruments. <a href="https://software-dl.ti.com/codegen/docs/c7000/optimization_guide/5_understand_opt/compopt_under_pipelining.html">C7000 Optimization Guide: Understanding software pipelining</a>.</li>
+        <li>HabanaAI/tpc_llvm @ <a href="https://github.com/HabanaAI/tpc_llvm/tree/7f67b4e2d2ff8b366661d7f1abef33b55a5d5369">7f67b4e2</a> (2022). <a href="https://docs.habana.ai/en/latest/TPC/index.html">Gaudi TPC 문서</a>.</li>
+        <li>D. Abts et al., “Think Fast: A Tensor Streaming Processor (TSP) for Accelerating Deep Learning Workloads,” ISCA 2020, <a href="https://doi.org/10.1109/ISCA45697.2020.00023">doi:10.1109/ISCA45697.2020.00023</a>.</li>
+        <li>T. Norrie, N. Patil, D. H. Yoon, G. Kurian, S. Li, J. Laudon, C. Young, N. P. Jouppi, D. Patterson, <a href="https://hc32.hotchips.org/assets/program/conference/day2/HotChips2020_ML_Training_Google_Norrie_Patil.v01.pdf">“Google’s Training Chips Revealed: TPUv2 and TPUv3,”</a> Hot Chips 32 (2020).</li>
+        <li>N. P. Jouppi et al., “Ten Lessons From Three Generations Shaped Google’s TPUv4i,” ISCA 2021, <a href="https://doi.org/10.1109/ISCA52012.2021.00010">doi:10.1109/ISCA52012.2021.00010</a>.</li>
+      </ol>
+    </article>
+  </main>
+</div>
+<script src="assets/refs.js"></script>
+<script src="assets/cite-index.js"></script>
+<script src="assets/course.js"></script>
+<script src="assets/engine-core.js"></script>
+<script src="assets/engine-accel.js"></script>
+<script src="assets/w-core.js"></script>
+<script src="assets/w-accel.js"></script>
+</body>
+</html>

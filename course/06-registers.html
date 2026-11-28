@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>레지스터와 값의 수명 · VLIW 컴파일러 교재</title>
+<link rel="stylesheet" href="assets/course.css">
+<link rel="stylesheet" href="assets/w-core.css">
+<link rel="stylesheet" href="assets/w-accel.css">
+<meta name="book-source-commit" content="76933671f1b8ea76f4538c73a38dd5d4045189b3"></head>
+<body>
+<div class="layout">
+  <aside class="sidebar" aria-label="목차"></aside>
+  <button class="menu-btn" type="button" aria-label="목차 열기">☰ 목차</button>
+  <main>
+    <article class="content">
+      <div class="kicker">II. 컴파일러 기초 · 6장</div>
+      <h1>레지스터와 값의 수명: 같은 스케줄에 9개인가 3개인가</h1>
+      <p class="lede">AXPY의 II=1 스케줄을 toy에 레지스터 8개로 할당하라고 하면 거부합니다. cycle 6에서 9개가 필요하다는 이유입니다. 그런데 독립 리뷰에서는 같은 발행 시각을 그대로 두고 중간값 레지스터 3개로 실행했습니다. 두 결과는 모두 맞습니다. 값이 언제부터 언제까지 레지스터를 차지한다고 보는지가 다를 뿐입니다.</p>
+
+      <dl class="chapter-meta">
+        <dt>선행</dt><dd><a href="02-contract.html">2장</a>의 issue·commit·latency, EQ/LEQ 모델, 같은 cycle write-before-read. <a href="05-modulo.html">5장</a>의 II, stage, MVE와 rotating register의 개념.</dd>
+        <dt>목표</dt><dd>스케줄과 수명 계약이 주어지면 값별 수명 구간과 cycle별 live 수를 손으로 셉니다. 직선 코드에서 레지스터 MaxLive개가 충분한 이유와 그 전제가 깨지는 경우를 구분합니다. 스케줄과 할당의 순서가 만드는 비용을 cycle 수로 설명합니다. modulo 스케줄의 MaxLive 하한과 MVE 배수를 계산합니다.</dd>
+        <dt>범위 밖</dt><dd>CFG 전체를 대상으로 하는 graph coloring 할당(Chaitin–Briggs 계열)과 linear scan의 세부, spill 위치를 고르는 휴리스틱, rotating register file의 하드웨어 구현. 스케줄과 할당을 한 모델로 푸는 방법은 <a href="10-search.html">10장</a>과 <a href="13-research.html">13장</a>에서 다룹니다.</dd>
+        <dt>toy</dt><dd><a href="../vliw_lab/registers.py"><code>vliw_lab/registers.py</code></a>의 <code>live_intervals()</code>, <code>peak_pressure()</code>, <code>allocate()</code>. <code>python3 -m vliw_lab axpy --registers 8</code></dd>
+      </dl>
+
+      <h2 id="nine-or-three">9개와 3개</h2>
+      <p>toy의 list scheduler가 만든 AXPY(n=8) 스케줄은 반복 i의 네 연산을 L=i, M=i+2, A=i+5, S=i+6에 발행합니다 <span class="ev ev-toy">toy</span>. 매 cycle 새 반복이 시작되므로, 시작과 끝을 빼면 이 직선 스케줄은 II=1 루프와 같은 모양입니다. 오른쪽 두 열은 이 절에서 계산할 값이니 지금은 건너뛰어도 됩니다.</p>
+
+      <div class="tbl-wrap">
+        <table class="sched">
+          <thead>
+            <tr><th>cycle</th><th>LD</th><th>MUL</th><th>ADD</th><th>ST</th><th>live<br>issue부터</th><th>live<br>commit부터</th></tr>
+          </thead>
+          <tbody>
+            <tr><td class="c">0</td><td><span class="op ld">L0</span></td><td></td><td></td><td></td><td>1</td><td>0</td></tr>
+            <tr><td class="c">1</td><td><span class="op ld">L1</span></td><td></td><td></td><td></td><td>2</td><td>0</td></tr>
+            <tr><td class="c">2</td><td><span class="op ld">L2</span></td><td><span class="op mul">M0</span></td><td></td><td></td><td>4</td><td>1</td></tr>
+            <tr><td class="c">3</td><td><span class="op ld">L3</span></td><td><span class="op mul">M1</span></td><td></td><td></td><td>5</td><td>1</td></tr>
+            <tr><td class="c">4</td><td><span class="op ld">L4</span></td><td><span class="op mul">M2</span></td><td></td><td></td><td>6</td><td>1</td></tr>
+            <tr><td class="c">5</td><td><span class="op ld">L5</span></td><td><span class="op mul">M3</span></td><td><span class="op add">A0</span></td><td></td><td>8</td><td>2</td></tr>
+            <tr><td class="c">6</td><td><span class="op ld">L6</span></td><td><span class="op mul">M4</span></td><td><span class="op add">A1</span></td><td><span class="op st">S0</span></td><td><strong>9</strong></td><td><strong>3</strong></td></tr>
+            <tr><td class="c">7</td><td><span class="op ld">L7</span></td><td><span class="op mul">M5</span></td><td><span class="op add">A2</span></td><td><span class="op st">S1</span></td><td><strong>9</strong></td><td><strong>3</strong></td></tr>
+            <tr><td class="c">8</td><td></td><td><span class="op mul">M6</span></td><td><span class="op add">A3</span></td><td><span class="op st">S2</span></td><td>8</td><td><strong>3</strong></td></tr>
+            <tr><td class="c">9</td><td></td><td><span class="op mul">M7</span></td><td><span class="op add">A4</span></td><td><span class="op st">S3</span></td><td>7</td><td><strong>3</strong></td></tr>
+            <tr><td class="c">10</td><td></td><td></td><td><span class="op add">A5</span></td><td><span class="op st">S4</span></td><td>5</td><td>2</td></tr>
+            <tr><td class="c">11</td><td></td><td></td><td><span class="op add">A6</span></td><td><span class="op st">S5</span></td><td>4</td><td>2</td></tr>
+            <tr><td class="c">12</td><td></td><td></td><td><span class="op add">A7</span></td><td><span class="op st">S6</span></td><td>3</td><td>2</td></tr>
+            <tr><td class="c">13</td><td></td><td></td><td></td><td><span class="op st">S7</span></td><td>1</td><td>1</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <pre><code>$ python3 -m vliw_lab axpy --registers 8
+REJECTED: register pressure at cycle 6: need at least 9, have 8; no spill insertion in toy</code></pre>
+
+      <p>독립 리뷰는 같은 스케줄이 레지스터 3개로 돈다고 지적했고, 뒤이은 검증은 발행 시각을 하나도 바꾸지 않은 채 L·M·A의 결과를 레지스터 세 개에 돌려 쓰는 별도 시뮬레이션을 만들어 같은 출력을 확인했습니다(재현 방법은 <a href="14-lab.html#adv-eq">14장 심화 1</a>). toy가 틀렸거나 리뷰가 틀렸다고 판정하기 전에, 두 쪽이 같은 질문에 답했는지부터 봐야 합니다. "레지스터가 몇 개 필요한가"는 스케줄만으로 정해지지 않습니다. 값이 레지스터를 차지하기 시작하는 시점과 놓아 주는 시점을 정해야 셀 수 있습니다.</p>
+
+      <div class="callout def"><span class="label">정의 · 수명 계약(lifetime contract)</span>
+        <p>값의 수명(live range / lifetime)은 그 값이 저장 공간을 차지해야 하는 cycle 구간입니다. 이 장은 모든 구간을 반열린 구간 [시작, 끝)으로 씁니다. 수명 계약은 시작과 끝을 스케줄의 어느 시각으로 정하는지에 대한 약속입니다. 같은 스케줄이라도 계약이 다르면 수명이 달라지고, 필요한 레지스터 수도 달라집니다.</p></div>
+
+      <h3>issue부터 잡는 계약 (toy)</h3>
+      <p>toy의 <code>live_intervals()</code>는 다음 규칙을 씁니다 <span class="ev ev-src">소스</span> (<a href="../vliw_lab/registers.py">registers.py</a>).</p>
+      <div class="math">start = issue(생산자)
+end   = max(commit(생산자), issue(마지막 소비자)) + 1
+수명  = [start, end)</div>
+      <p>생산자가 발행되는 순간 목적지 레지스터를 예약하고, 결과가 기록된 뒤 마지막 소비자가 읽는 cycle까지 붙잡습니다. 소비자는 발행 cycle에 operand를 읽으므로 그 cycle에도 값이 남아 있어야 하고, 그래서 끝에 1을 더합니다. 결과가 기록되기 전부터 레지스터를 잡아 두는 이유는 아직 레지스터에 도착하지 않은 결과, 즉 비행 중인 기록(pending write)을 다른 값이 침범하지 못하게 하려는 것입니다. 결과가 latency 이하 아무 때나 기록될 수 있다고 보는 LEQ 모델에서는 이렇게 잡아야 안전합니다. 그래서 이 계약은 LEQ에 가까운 보수적 계약입니다.</p>
+      <p>반복 i의 세 중간값에 규칙을 적용합니다 <span class="ev ev-calc">계산</span>.</p>
+      <div class="math">L_i: issue i,   commit i+2, 마지막 소비자 M_i @ i+2  →  [i,   i+3)  길이 3
+M_i: issue i+2, commit i+5, 마지막 소비자 A_i @ i+5  →  [i+2, i+6)  길이 4
+A_i: issue i+5, commit i+6, 마지막 소비자 S_i @ i+6  →  [i+5, i+7)  길이 2</div>
+      <p>S는 값을 만들지 않으므로 레지스터를 차지하지 않습니다. 이제 안정 구간의 cycle t에서 살아 있는 값을 셉니다. L_i가 t에 살아 있으려면 i ≤ t &lt; i+3, 즉 i ∈ {t−2, t−1, t}여야 합니다. 같은 방식으로 M은 i ∈ {t−5, …, t−2}의 4개, A는 i ∈ {t−6, t−5}의 2개입니다. 합은 3+4+2 = 9입니다. 매 cycle 반복이 하나씩 시작되므로 세 수명 길이의 합이 그대로 동시에 살아 있는 값의 수가 됩니다.</p>
+
+      <details class="predict">
+        <summary>먼저 계산해 보기: cycle 6에서 toy 계약으로 살아 있는 값 9개를 반복 번호까지 적어 보세요.</summary>
+        <p>L4, L5, L6 (i ∈ {4,5,6}), M1, M2, M3, M4 (i ∈ {1,…,4}), A0, A1 (i ∈ {0,1})입니다. 예를 들어 M1의 수명은 [3, 7)이라 6을 포함하고, A0는 [5, 7)이라 포함합니다. L3은 [3, 6)이라 cycle 6에는 이미 끝났습니다. cycle 6은 A1, M4, L6 세 구간이 새로 시작하는 cycle이고, <code>allocate()</code>가 9번째 레지스터를 찾지 못해 멈추는 곳도 여기입니다.</p>
+      </details>
+
+      <figure>
+        <svg viewBox="0 0 640 272" role="img" aria-label="반복 i의 L, M, A 값의 수명 막대. 위는 issue부터 계약, 아래는 commit부터 계약">
+          <g stroke="var(--line)" stroke-width="1">
+            <line x1="120" y1="28" x2="120" y2="232"/><line x1="180" y1="28" x2="180" y2="232"/>
+            <line x1="240" y1="28" x2="240" y2="232"/><line x1="300" y1="28" x2="300" y2="232"/>
+            <line x1="360" y1="28" x2="360" y2="232"/><line x1="420" y1="28" x2="420" y2="232"/>
+            <line x1="480" y1="28" x2="480" y2="232"/><line x1="540" y1="28" x2="540" y2="232"/>
+            <line x1="600" y1="28" x2="600" y2="232"/>
+          </g>
+          <text x="10" y="20" font-size="13" font-weight="700" fill="var(--ink)">issue부터 (toy 계약)</text>
+          <text x="20" y="47" font-size="13" fill="var(--ink)">L_i</text>
+          <text x="20" y="73" font-size="13" fill="var(--ink)">M_i</text>
+          <text x="20" y="99" font-size="13" fill="var(--ink)">A_i</text>
+          <rect x="120" y="32" width="180" height="20" rx="3" fill="var(--c-ld)" fill-opacity="0.35" stroke="var(--c-ld)"/>
+          <rect x="240" y="58" width="240" height="20" rx="3" fill="var(--c-mul)" fill-opacity="0.35" stroke="var(--c-mul)"/>
+          <rect x="420" y="84" width="120" height="20" rx="3" fill="var(--c-add)" fill-opacity="0.35" stroke="var(--c-add)"/>
+          <text x="128" y="47" font-size="12" fill="var(--ink)">[i, i+3)</text>
+          <text x="248" y="73" font-size="12" fill="var(--ink)">[i+2, i+6)</text>
+          <text x="426" y="99" font-size="12" fill="var(--ink)">[i+5, i+7)</text>
+          <text x="10" y="138" font-size="13" font-weight="700" fill="var(--ink)">commit부터 (EQ 계약)</text>
+          <text x="20" y="165" font-size="13" fill="var(--ink)">L_i</text>
+          <text x="20" y="191" font-size="13" fill="var(--ink)">M_i</text>
+          <text x="20" y="217" font-size="13" fill="var(--ink)">A_i</text>
+          <g fill="none" stroke="var(--line-2)" stroke-dasharray="4 3">
+            <rect x="120" y="150" width="180" height="20" rx="3"/>
+            <rect x="240" y="176" width="240" height="20" rx="3"/>
+            <rect x="420" y="202" width="120" height="20" rx="3"/>
+          </g>
+          <rect x="240" y="150" width="60" height="20" rx="3" fill="var(--c-ld)" fill-opacity="0.6" stroke="var(--c-ld)"/>
+          <rect x="420" y="176" width="60" height="20" rx="3" fill="var(--c-mul)" fill-opacity="0.6" stroke="var(--c-mul)"/>
+          <rect x="480" y="202" width="60" height="20" rx="3" fill="var(--c-add)" fill-opacity="0.6" stroke="var(--c-add)"/>
+          <text x="306" y="165" font-size="12" fill="var(--ink)">[i+2, i+3)</text>
+          <text x="486" y="191" font-size="12" fill="var(--ink)">[i+5, i+6)</text>
+          <text x="546" y="217" font-size="12" fill="var(--ink)">[i+6, i+7)</text>
+          <g font-size="12" fill="var(--ink-2)" text-anchor="middle">
+            <text x="120" y="250">i</text><text x="180" y="250">i+1</text><text x="240" y="250">i+2</text>
+            <text x="300" y="250">i+3</text><text x="360" y="250">i+4</text><text x="420" y="250">i+5</text>
+            <text x="480" y="250">i+6</text><text x="540" y="250">i+7</text><text x="600" y="250">i+8</text>
+          </g>
+          <text x="360" y="268" font-size="12" fill="var(--ink-3)" text-anchor="middle">cycle (반복 i의 L 발행 기준)</text>
+        </svg>
+        <figcaption>그림 6.1 반복 i의 세 중간값. 위: toy 계약은 발행부터 마지막 소비자의 발행 cycle까지 잡아 길이가 3, 4, 2입니다. 아래: EQ 계약은 commit cycle부터 잡아 모두 길이 1입니다. 점선은 위 계약의 구간입니다.</figcaption>
+      </figure>
+
+      <h3>commit부터 잡는 계약 (EQ)</h3>
+      <p>결과가 정확히 latency 시점에 기록된다고 보장하는 EQ 모델에서는 다른 계약을 쓸 수 있습니다. 목적지 레지스터는 commit 직전까지 옛 값을 그대로 갖고 있으므로, 새 값이 레지스터를 차지하는 구간을 commit부터 셀 수 있습니다.</p>
+      <div class="math">수명 = [commit(생산자), issue(마지막 소비자) + 1)
+
+L_i: [i+2, i+3)    M_i: [i+5, i+6)    A_i: [i+6, i+7)     모두 길이 1</div>
+      <p>cycle t에 살아 있는 값은 L<sub>t−2</sub>, M<sub>t−5</sub>, A<sub>t−6</sub> 세 개뿐입니다. 서로 다른 반복의 L 값끼리는 구간이 겹치지 않으므로([i+2, i+3)과 [i+3, i+4)는 끝과 시작이 맞닿기만 합니다) 모든 L을 레지스터 하나 rL에 둘 수 있습니다. M과 A도 마찬가지로 rM, rA 하나씩이면 됩니다. 리뷰가 찾은 3개가 이것입니다 <span class="ev ev-calc">계산</span>.</p>
+      <p>첫 표의 오른쪽 두 열은 toy의 <code>live_intervals()</code>가 만든 구간과, 같은 스케줄에서 시작만 commit으로 바꾼 구간을 cycle마다 센 값입니다. 정점은 issue부터 계약에서 cycle 6·7의 9, commit부터 계약에서 cycle 6–9의 3입니다 <span class="ev ev-calc">계산</span>.</p>
+
+      <div class="callout try"><span class="label">직접 해 보기 · lifetimes 위젯</span>
+        <p><strong>수명 계약</strong>을 발행 cycle부터(toy)와 완료부터(EQ)로 번갈아 바꾸며 값별 막대와 cycle별 live 수를 비교하세요. 그다음 <strong>레지스터 수</strong>를 8로 두세요. 발행 cycle부터 계약에서는 cycle 6에서 9개가 필요하다며 할당이 실패하고, 완료부터 계약에서는 성공합니다. 가운데 선택지인 발행 다음 cycle부터(LEQ)는 6개가 필요합니다(교과서판 7장).</p></div>
+      <div class="widget" data-widget="lifetimes" data-n="8" data-contract="issue" data-regs="9"></div>
+
+      <div class="callout warn"><span class="label">경계 · 어느 숫자도 칩의 요구량이 아닙니다</span>
+        <p>9는 toy가 고른 보수적 계약에서, 3은 다음 절의 조건을 모두 갖춘 가상의 EQ 기계에서 이 스케줄이 요구하는 수입니다. 특정 칩에 필요한 레지스터 수는 그 칩이 operand를 읽는 시점, 결과를 기록하는 시점, 같은 목적지에 대한 중복 write의 허용 여부를 명세한 뒤에야 계산할 수 있습니다.</p></div>
+
+      <h2 id="eq-cost">3개가 요구하는 하드웨어 계약</h2>
+      <p>3개로 줄어드는 대가를 보려면 레지스터 rL 하나를 cycle 단위로 따라가 보면 됩니다. 아래 표는 반복 k의 L 결과가 지나가는 cycle마다 하드웨어가 지켜야 할 보장을 적은 것입니다.</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>cycle</th><th>일어나는 일</th><th>필요한 보장</th></tr></thead>
+          <tbody>
+            <tr><td>k</td><td>L<sub>k</sub>가 rL을 목적지로 발행됩니다. 이때 L<sub>k−1</sub>의 결과는 아직 기록되지 않았습니다. rM에는 latency가 3이므로 늘 M 결과 세 개가 기록을 기다립니다.</td><td>같은 목적지에 대한 비행 중인 기록 여러 개를 허용해야 합니다. 목적지 레지스터를 발행 때 잠그고 기록이 끝나야 푸는 하드웨어 표(scoreboard)가 있으면 이 스케줄은 멈춥니다.</td></tr>
+            <tr><td>k+2</td><td>L<sub>k</sub>가 rL에 commit되고, 같은 cycle에 발행된 M<sub>k</sub>가 rL을 읽습니다.</td><td>같은 cycle write-before-read(또는 그에 상응하는 bypass).</td></tr>
+            <tr><td>k+2</td><td>M<sub>k</sub>는 다음 cycle에 rL이 덮이기 전에 operand를 확보해야 합니다.</td><td>operand를 issue cycle에 sample. 곱셈기의 둘째 단계에서 읽으면 L<sub>k+1</sub>을 읽습니다.</td></tr>
+            <tr><td>k+3</td><td>L<sub>k+1</sub>이 rL을 덮어씁니다.</td><td>결과가 정확히 latency에 기록되어야 합니다(EQ). 한 cycle 일찍 기록되면 M<sub>k</sub>가 읽기 전에 덮입니다.</td></tr>
+            <tr><td>매 cycle</td><td>L, M, A의 결과 세 개가 동시에 commit됩니다.</td><td>레지스터 파일 write port 3개. 이 조건은 9개 계약에서도 같습니다.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout warn"><span class="label">흔한 오해 · read-before-write로는 안 됩니다</span>
+        <p>원래 리뷰 문장은 이 조건을 "같은 cycle read-before-write"라고 적었습니다. AXPY 스케줄에서 M<sub>k</sub>는 L<sub>k</sub>가 commit되는 바로 그 cycle에 읽으므로, commit이 먼저 반영되고 읽기가 뒤따라야 합니다. read-before-write 기계라면 M<sub>k</sub>가 L<sub>k−1</sub>의 옛 값을 읽거나, M을 한 cycle 늦추어 스케줄 자체가 달라집니다. toy 기계는 write-before-read입니다(<a href="02-contract.html">2장</a>).</p></div>
+
+      <p>위 보장들은 모두 "명령이 정확히 계획된 cycle에 진행된다"는 전제에 기대고 있습니다. 이 전제가 깨지는 경우를 하나 계산해 봅니다. cycle 7의 bundle을 발행한 직후 interrupt가 들어오고, 하드웨어가 비행 중인 연산을 모두 끝낸 뒤(drain) handler로 간다고 합시다. 이때 rM에는 M<sub>3</sub>(commit 8), M<sub>4</sub>(commit 9), M<sub>5</sub>(commit 10)가 기록을 기다리고 있습니다. drain하면 셋이 차례로 기록되고 rM에는 M<sub>5</sub>의 결과만 남습니다. handler에서 돌아와 cycle 8 자리에 발행되는 A<sub>3</sub>는 M<sub>3</sub>의 값을 읽어야 하는데 M<sub>5</sub>의 값을 읽습니다. 같은 이유로 cycle 9의 A<sub>4</sub>는 M<sub>4</sub> 대신 M<sub>5</sub>를, rL에서 L<sub>6</sub>과 L<sub>7</sub>이 차례로 기록된 탓에 cycle 8의 M<sub>6</sub>는 L<sub>6</sub> 대신 L<sub>7</sub>을 읽습니다 <span class="ev ev-calc">계산</span>.</p>
+      <p>살아 있거나 비행 중인 값마다 자기 레지스터를 갖는 9개 계약에서는 같은 drain이 안전합니다. 비행 중인 결과가 예정보다 일찍 기록되어도, 그 레지스터를 읽는 쪽은 바로 그 결과를 기다리는 소비자뿐이기 때문입니다. 그래서 EQ 재사용을 허용하는 기계는 이런 구간에서 interrupt를 막거나, 비행 중인 파이프라인 상태를 저장했다가 복원하거나, 파이프라인 전체를 얼렸다가 같은 타이밍으로 재개해야 합니다 <span class="ev ev-interp">해석</span>. 정밀한 interrupt·exception, 한 명령씩 실행하는 디버거, 세대마다 latency가 바뀌는 binary 호환이 모두 같은 문제에 걸립니다.</p>
+      <p>컴파일러가 치르는 대가는 모든 latency를 정확히 알아야 한다는 것입니다. load latency가 3인 다음 세대 칩에서 위 코드를 돌리면 L<sub>k</sub>는 k+3에 기록되고, k+2에 발행된 M<sub>k</sub>는 rL에 남아 있는 L<sub>k−1</sub>의 값을 읽습니다 <span class="ev ev-calc">계산</span>. LEQ 계약으로 짠 코드는 결과가 더 일찍 나오는 구현에서는 그대로 맞지만, 더 늦게 나오는 구현에서는 interlock 없이는 역시 틀립니다. EQ/LEQ의 정의와 interrupt가 EQ 시간표를 깨는 다른 예는 <a href="02-contract.html#visibility">2장</a>에 있습니다. EQ와 LEQ라는 이름은 HP Labs의 HPL-PD 명세가 두 종류의 기계를 구분할 때 쓴 용어입니다 <span class="ev ev-paper">명세</span>.</p>
+
+      <div class="callout key"><span class="label">핵심</span>
+        <p>필요한 레지스터 수는 스케줄과 수명 계약의 함수입니다. 수명 계약은 하드웨어가 operand를 읽는 시점, 결과를 기록하는 시점, interrupt 때 비행 중인 결과를 처리하는 방식을 한꺼번에 정합니다. 레지스터 파일 크기를 논의하기 전에 이 셋을 먼저 고정해야 숫자끼리 비교할 수 있습니다.</p></div>
+
+      <h2 id="interval">직선 코드의 할당: interval graph와 MaxLive</h2>
+      <p>수명 구간이 정해지면 할당은 색칠 문제가 됩니다. 두 값의 구간이 겹치면 같은 레지스터에 둘 수 없습니다. 이 관계를 간섭(interference)이라 하고, 값을 정점으로, 간섭하는 쌍을 간선으로 둔 그래프를 간섭 그래프라고 합니다.</p>
+      <div class="callout def"><span class="label">정의 · MaxLive</span>
+        <p>스케줄의 모든 cycle t에 대해, t를 포함하는 수명 구간의 개수를 센 값의 최댓값입니다. toy의 <code>peak_pressure()</code>가 이 값을 계산합니다.</p></div>
+      <p>MaxLive개의 값이 한 cycle에 함께 살아 있으면 그 값들은 서로 모두 간섭하므로 레지스터는 적어도 MaxLive개 필요합니다. 고정된 직선 스케줄에서는 그 반대 방향도 성립합니다.</p>
+      <div class="callout key"><span class="label">주장</span>
+        <p>고정된 직선 스케줄에서 각 값의 수명이 구간 하나이고 레지스터가 모두 같은 종류이면, 레지스터 MaxLive개로 언제나 할당할 수 있습니다.</p></div>
+      <p>구간을 시작 시각 순으로 방문하면서, 이미 끝난 구간의 레지스터를 회수하고 빈 레지스터 아무거나 주면 됩니다. 구간 v를 시작 시각 s에 방문할 때 아직 끝나지 않은 구간들은 시작이 s 이하이고 끝이 s보다 크므로 모두 s를 포함합니다. v까지 더하면 s에 살아 있는 값은 적어도 그 수에 1을 더한 것이고, 이는 MaxLive 이하입니다. 그러므로 v를 방문하는 순간 쓰이고 있는 레지스터는 MaxLive − 1개 이하이고, MaxLive개 중 하나는 반드시 비어 있습니다 <span class="ev ev-calc">계산</span>. 구간들의 간섭 그래프를 interval graph라고 부르며, 이 탐욕 방법은 고수준 합성의 레지스터 할당에서 left-edge 알고리즘이라는 이름으로도 쓰입니다.</p>
+      <p>toy의 <code>allocate()</code>가 이 방법 그대로입니다 <span class="ev ev-src">소스</span>. 구간을 <code>(start, value)</code> 순으로 정렬하고, <code>end &gt; interval.start</code>인 구간만 active로 남긴 뒤, 번호가 가장 작은 빈 레지스터를 줍니다. 빈 레지스터가 없으면 <code>len(active) + 1</code>을 필요한 수로 보고하고 멈춥니다. spill은 넣지 않습니다. 반열린 구간이므로 [a, b)와 [b, c)는 겹치지 않고, b에서 끝나는 값의 레지스터를 b에서 시작하는 값이 그대로 받습니다.</p>
+
+      <div class="callout try"><span class="label">과제 4 · pressure</span>
+        <p><a href="../exercises/answers.py"><code>exercises/answers.py</code></a>의 <code>pressure(intervals)</code>를 구현하세요(계약 설명은 <a href="../exercises/README.md">README</a>). 같은 시각에 끝나는 구간과 시작하는 구간을 함께 합산해야 [a, b)와 [b, c)를 겹치지 않게 셀 수 있습니다. 빈 입력은 0입니다. 고정 AXPY의 구간들을 넣어 9를 재현한 뒤, 시작을 commit으로 바꾼 구간으로 3도 재현해 보세요. 채점: <code>python3 -m exercises.check --exercise 4</code></p></div>
+
+      <h3>전제가 깨지는 곳</h3>
+      <p>위 주장은 "값마다 구간 하나, 레지스터는 모두 한 종류"라는 전제에서 나옵니다. 실제 할당기에서는 이 전제가 자주 깨집니다.</p>
+      <ul>
+        <li><strong>제어 흐름</strong>. 분기와 합류가 있으면 값의 수명은 여러 블록에 걸친 조각들의 합집합이 됩니다. 간섭 그래프는 일반 그래프가 되고, 최소 색 수를 구하는 문제는 일반적으로 NP-hard입니다. MaxLive개로 충분하다는 보장도 없어집니다. 전역 할당기가 graph coloring 휴리스틱이나 linear scan 같은 근사 방법을 쓰는 이유입니다. 단, strict SSA 형태의 프로그램에서는 간섭 그래프가 chordal이라 MaxLive개로 칠할 수 있고(Hack·Grund·Goos, CC 2006), 어려움은 φ를 없앨 때 생기는 copy와 spill 결정으로 옮겨 갑니다.</li>
+        <li><strong>레지스터 class</strong>. 스칼라·벡터·predicate 레지스터 파일이 따로 있으면 MaxLive를 class별로 셉니다. 벡터 레지스터가 넘치면 스칼라 레지스터가 비어 있어도 도움이 되지 않습니다.</li>
+        <li><strong>쌍과 정렬</strong>. 64비트 값을 짝수–홀수 쌍 (r0,r1) 또는 (r2,r3)에만 둘 수 있는 기계에서 r1과 r2에 32비트 값이 있으면, 빈 레지스터가 둘(r0, r3)인데도 64비트 값을 놓을 수 없습니다 <span class="ev ev-calc">계산</span>. 개수는 맞는데 배치가 막힙니다.</li>
+        <li><strong>호출과 고정 레지스터</strong>. call을 넘어 사는 값은 callee가 보존하는 레지스터에 있거나 spill되어야 합니다. ABI 인자 레지스터나 특수 목적 레지스터는 색이 미리 정해진 정점처럼 작동해 선택지를 줄입니다.</li>
+        <li><strong>루프</strong>. 수명이 반복 경계를 넘으면 구간이 원 위의 호가 됩니다. 이 경우는 아래 <a href="#modulo">modulo 절</a>에서 따로 계산합니다.</li>
+      </ul>
+
+      <h2 id="phase">스케줄이 먼저인가, 할당이 먼저인가</h2>
+      <p>지금까지는 스케줄을 고정해 놓고 할당했습니다. 그런데 스케줄은 수명을 바꾸고, 할당은 스케줄이 지켜야 할 의존성을 바꿉니다. 어느 쪽을 먼저 하든 나중 단계가 앞 단계의 결정을 되돌리고 싶어집니다. 이를 단계 순서 문제(phase ordering)라고 부릅니다. 두 방향의 비용을 AXPY로 각각 계산해 봅니다.</p>
+
+      <h3>스케줄 먼저: 압력이 오르면 spill과 재스케줄이 생긴다</h3>
+      <p>list scheduler는 latency를 숨기려고 load를 가능한 한 일찍 올립니다. AXPY에서는 그 결과가 toy 계약 9개였습니다. 레지스터가 그보다 적으면 보통의 처방은 어떤 값을 메모리로 내보냈다가(spill) 다시 읽는(reload) 것입니다. spill은 새 store와 load를 만들고, 이들은 LD·ST slot과 bank를 차지하며 store→reload라는 새 메모리 의존성을 만듭니다. 스케줄은 다시 짜야 하고, 다시 짠 스케줄의 압력은 또 달라집니다. toy의 <code>allocate()</code>가 spill을 넣지 않고 "cycle 6에서 9개 필요"라는 진단만 하는 이유가 이것입니다. spill을 넣는 순간 이미 검사한 스케줄이 무효가 됩니다.</p>
+      <p>그런데 이 AXPY 스케줄에서는 spill이 압력을 낮추지 못합니다. 모든 소비자가 생산자의 결과가 commit되는 바로 그 cycle에 읽으므로, toy 계약의 구간은 이미 [issue, commit + 1)로 가장 짧습니다. spill store도 commit 뒤에야 값을 읽을 수 있으니 원래 구간은 줄지 않고, reload가 만드는 값의 구간(load latency 2이므로 길이 3 이상)만 더해집니다. 압력 9는 오래 사는 값이 아니라 비행 중인 기록에서 나오기 때문입니다 <span class="ev ev-calc">계산</span>. 게다가 II=1 스케줄은 LD slot을 매 cycle 쓰고 있어 reload를 넣을 빈칸도 없습니다. 이 스케줄을 8개에 맞추는 길은 겹침을 줄이는 재스케줄(아래 표의 II=2, 정점 5 등)뿐입니다. spill이 압력을 낮추는 것은 값이 commit 뒤에도 오래 살아 있을 때입니다.</p>
+
+      <h3>할당 먼저: 거짓 의존성이 스케줄을 묶는다</h3>
+      <p>반대로 스케줄 전에 레지스터를 정하면, 같은 레지스터를 재사용하는 두 값 사이에 WAR·WAW 의존성이 생깁니다. 원래 계산에는 없던 순서 제약이라 거짓 의존성(false dependence)이라고 부릅니다. AXPY의 세 중간값에 레지스터 rL, rM, rA를 하나씩 미리 정해 두고 toy 계약으로 계산해 봅니다.</p>
+      <p>toy 계약에서 L<sub>i+1</sub>은 발행 cycle부터 rL을 잡습니다. 그러니 M<sub>i</sub>가 rL을 읽은 cycle이 지나야 발행할 수 있습니다. 같은 이유로 M<sub>i+1</sub>은 A<sub>i</sub>가 rM을 읽은 뒤, A<sub>i+1</sub>은 S<sub>i</sub>가 rA를 읽은 뒤에 와야 합니다.</p>
+      <div class="math">L_{i+1} ≥ M_i + 1 = L_i + 3
+M_{i+1} ≥ A_i + 1 = M_i + 4
+A_{i+1} ≥ S_i + 1 = A_i + 2</div>
+      <p>가장 큰 간격은 M의 4이므로 반복 간격은 4 이상이 됩니다. L<sub>i</sub>=4i, M<sub>i</sub>=4i+2, A<sub>i</sub>=4i+5, S<sub>i</sub>=4i+6으로 놓으면 n=8의 makespan은 4·7 + 6 + 1 = 35 cycle입니다 <span class="ev ev-calc">계산</span>. toy는 사용자가 만든 스케줄을 받아 검사할 수 있으므로 직접 확인할 수 있습니다 <span class="ev ev-toy">toy</span>.</p>
+      <pre><code>$ python3 -c "import json;print(json.dumps({'starts':{f'{k}{i}':4*i+d for i in range(8) for k,d in zip('LMAS',(0,2,5,6))}}))" &gt; ii4.json
+$ python3 -m vliw_lab axpy --schedule-input ii4.json --registers 3
+makespan=35 cycles
+…
+register pressure=3 (conservative toy intervals)
+allocation={…}
+semantic check=PASS {"x": [1, 2, 3, 4, 5, 6, 7, 8], "y": [10, 13, 16, 19, 22, 25, 28, 31]}</code></pre>
+      <p>같은 레지스터 세 개로 EQ 계약에서는 II=1, 14 cycle이 가능했습니다. EQ에서 rM을 재사용하는 조건은 "M<sub>i+1</sub>의 commit이 A<sub>i</sub>의 읽기보다 뒤"이고, M<sub>i+1</sub>의 commit은 i+6, A<sub>i</sub>의 읽기는 i+5라 이미 만족합니다. 거짓 의존성이 스케줄을 얼마나 묶는지도 레지스터 개수만이 아니라 수명 계약에 달려 있습니다.</p>
+      <p>반복 간격과 압력 사이의 교환 관계를 표로 보면 다음과 같습니다. 각 행은 모든 반복을 같은 모양(M=L+2, A=L+5, S=L+6)으로 II 간격마다 놓은 스케줄을 toy 계약으로 검사한 결과입니다 <span class="ev ev-toy">toy</span>. makespan은 7·II + 7입니다.</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th class="num">반복 간격 II</th><th class="num">makespan (n=8)</th><th class="num">toy 계약 정점</th><th class="num">⌈9 / II⌉</th></tr></thead>
+          <tbody>
+            <tr><td class="num">1</td><td class="num">14</td><td class="num">9</td><td class="num">9</td></tr>
+            <tr><td class="num">2</td><td class="num">21</td><td class="num">5</td><td class="num">5</td></tr>
+            <tr><td class="num">3</td><td class="num">28</td><td class="num"><strong>4</strong></td><td class="num">3</td></tr>
+            <tr><td class="num">4</td><td class="num">35</td><td class="num">3</td><td class="num">3</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>II=3 행에서 정점이 오른쪽 열보다 하나 큽니다. 오른쪽 열이 무엇이고 왜 이 행에서만 어긋나는지는 <a href="#modulo">modulo 절</a>에서 계산합니다.</p>
+
+      <h3>두 극단 사이의 방법들</h3>
+      <p>고전적인 두 선택은 할당 뒤에 스케줄하는 postpass와 할당 전에 스케줄하는 prepass입니다. Gibbons와 Muchnick(1986)은 코드 생성이 끝난 기계 명령을 basic block 단위로 재배치해 pipeline interlock을 줄였고, 후속 연구들은 이를 postpass 방식의 대표로 인용합니다. postpass는 spill을 새로 만들지 않는 대신 앞에서 본 거짓 의존성에 묶입니다. Goodman과 Hsu(ICS 1988)는 큰 basic block을 대상으로 두 목표를 한 단계에서 오가는 integrated prepass scheduling(IPS)을 제안했습니다. 남은 레지스터가 넉넉할 때는 pipeline 지연을 줄이는 쪽으로, 모자랄 때는 레지스터 사용을 줄이는 쪽으로 스케줄 기준을 바꾸는 방식입니다. 같은 논문은 의존성 DAG를 보며 거짓 의존성을 덜 만드는 레지스터를 고르는 DAG-driven register allocation도 제안했습니다 <span class="ev ev-paper">논문</span>.</p>
+      <p>오늘날 production 컴파일러의 prepass scheduler는 대개 압력 인식(pressure-aware) 스케줄링을 합니다. 스케줄하는 동안 class별 live 수를 추적하다가 한계에 가까워지면 압력을 줄이는 후보를 먼저 고릅니다. LLVM MachineScheduler가 register pressure를 추적하는 방식은 <a href="12-implementations.html">12장</a>에서 소스로 읽습니다. 스케줄과 할당을 한 최적화 문제로 묶는 방법도 있습니다. Unison은 둘을 constraint programming 모델 하나로 풉니다. 그 탐색이 무엇을 보장하고 무엇을 보장하지 않는지는 <a href="10-search.html">10장</a>에서, 연구 맥락은 <a href="13-research.html">13장</a>에서 다룹니다.</p>
+
+      <div class="callout try"><span class="label">capstone A로 이어지는 실험</span>
+        <p>toy scheduler에 압력을 보는 priority를 넣어, 레지스터 8개에서 할당이 통과하는 가장 짧은 AXPY 스케줄을 찾아보세요. makespan과 정점을 함께 표로 보고하고, II=1의 14 cycle과 위 표의 21 cycle 사이 어디에 놓이는지 확인하세요. spill까지 구현한다면 새 store·reload의 메모리 의존성과 bank 사용을 갱신하고 수치 실행으로 다시 검사해야 합니다. 과제 설명은 <a href="14-lab.html#capstone-a">14장 capstone A</a>와 <a href="../docs/chapters/12-capstone.md">capstone 문서</a>에 있습니다.</p></div>
+
+      <h2 id="modulo">루프에서 수명이 II보다 길 때</h2>
+      <p><a href="05-modulo.html">5장</a>의 modulo 스케줄은 반복 하나의 스케줄 s(v)를 II마다 겹쳐 실행합니다. 값 v의 수명 길이를 ℓ(v)라고 하겠습니다. 안정 상태에서 반복 하나는 "레지스터 × cycle"을 Σ<sub>v</sub> ℓ(v)만큼 쓰고, II cycle마다 반복이 하나씩 시작됩니다. 그러므로 한 cycle의 평균 live 수는 Σℓ(v)/II이고, 최댓값은 평균보다 작을 수 없습니다.</p>
+      <div class="math">MaxLive ≥ ⌈ Σ_v ℓ(v) / II ⌉</div>
+      <p>AXPY의 toy 계약은 Σℓ = 3+4+2 = 9이고 II=1이므로 하한이 9이며 실제로 9입니다. EQ 계약은 Σℓ = 1+1+1 = 3이라 하한도 정점도 3입니다. 앞 절 표의 오른쪽 열이 II별 하한 ⌈9/II⌉였습니다. 하한이 정점과 늘 같지는 않습니다. II=3에서는 하한 3, 정점 4였습니다.</p>
+
+      <details class="predict">
+        <summary>먼저 계산해 보기: II=3, toy 계약(L=3i, M=3i+2, A=3i+5)에서 cycle을 3으로 나눈 나머지(residue)마다 살아 있는 값을 세어, 정점 4가 어디서 나오는지 찾아보세요.</summary>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th>값</th><th>수명</th><th class="num">residue 0</th><th class="num">residue 1</th><th class="num">residue 2</th></tr></thead>
+            <tbody>
+              <tr><td>L</td><td>[3i, 3i+3), 길이 3</td><td class="num">1</td><td class="num">1</td><td class="num">1</td></tr>
+              <tr><td>M</td><td>[3i+2, 3i+6), 길이 4</td><td class="num">1</td><td class="num">1</td><td class="num">2</td></tr>
+              <tr><td>A</td><td>[3i+5, 3i+7), 길이 2</td><td class="num">1</td><td class="num">0</td><td class="num">1</td></tr>
+              <tr><th>합</th><td></td><th class="num">3</th><th class="num">2</th><th class="num">4</th></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>M의 수명 4는 II 3보다 한 칸 길어 residue 2를 두 번 덮고, A도 residue 2에서 시작합니다. 평균은 9/3 = 3이지만 분포가 고르지 않습니다. toy가 "cycle 5에서 4개 필요"라고 거부하는데, 5 mod 3 = 2입니다. A를 한 cycle 늦춰 residue 2를 피하려 하면 M의 수명이 5로 늘어 합이 10이 되고, 하한이 ⌈10/3⌉ = 4로 올라갑니다. 연산을 늦추면 수명만 길어지므로, 이 모양의 스케줄로는 II=3과 레지스터 3개를 동시에 만족할 수 없습니다 <span class="ev ev-calc">계산</span>.</p>
+      </details>
+
+      <h3>이름이 모자라는 문제: MVE와 rotating register</h3>
+      <p>레지스터가 MaxLive개 있어도 아직 끝나지 않습니다. modulo 스케줄의 kernel은 모든 반복이 같은 명령을 실행하므로, 값 v에는 반복마다 같은 레지스터 이름이 붙습니다. toy 계약에서 M의 수명은 4이고 II는 1이므로, M<sub>k</sub>가 A<sub>k</sub>에게 읽히기 전에 M<sub>k+1</sub>, M<sub>k+2</sub>, M<sub>k+3</sub>이 같은 이름을 목적지로 발행됩니다. 이름 하나로는 값 넷을 구분할 수 없습니다.</p>
+      <p>해결은 두 가지입니다. Modulo variable expansion(MVE, Lam PLDI 1988)은 kernel을 K번 펼치고 펼친 사본마다 다른 레지스터 이름을 붙입니다. 필요한 펼침 수는 다음과 같습니다.</p>
+      <div class="math">K = max_v ⌈ ℓ(v) / II ⌉</div>
+      <p>rotating register(Cydra 5, IA-64)는 반복이 넘어갈 때마다 하드웨어가 레지스터 번호의 기준을 한 칸씩 돌려, kernel을 펼치지 않고도 반복마다 다른 물리 레지스터를 쓰게 합니다. MVE는 코드를 K배로 늘리고, rotating register는 그 비용을 하드웨어로 옮깁니다. kernel을 펼쳐서 늘어나는 코드와 IMEM의 관계는 <a href="07-regions.html">7장</a>에서 다시 봅니다.</p>
+
+      <details class="predict">
+        <summary>먼저 계산해 보기: AXPY II=1에서 두 수명 계약의 MVE 배수 K는 각각 얼마입니까?</summary>
+        <p>toy 계약은 ⌈3/1⌉, ⌈4/1⌉, ⌈2/1⌉ 중 최댓값인 4입니다. kernel을 네 번 펼쳐야 동시에 살아 있는 M 값 네 개에 서로 다른 이름을 줄 수 있습니다. commit부터 계약은 모두 ⌈1/1⌉ = 1이라 펼칠 필요가 없습니다. 같은 스케줄인데 수명 계약에 따라 kernel 코드 크기가 네 배 차이 납니다 <span class="ev ev-calc">계산</span>.</p>
+      </details>
+
+      <div class="callout try"><span class="label">직접 해 보기 · modulo 위젯</span>
+        <p>아래 위젯은 5장의 AXPY kernel을 발행 cycle부터(toy) 계약으로 보여 줍니다. <strong>MaxLive</strong>가 9인지 확인하고 <strong>MVE 배수</strong>를 위 예측과 비교하세요. 그다음 위젯의 <strong>수명 계약</strong>을 완료부터(EQ)로 바꿔 MaxLive가 3이 되는지, MVE 배수가 어떻게 바뀌는지 보세요. 값별 lifetime 막대에서 어느 값의 수명이 II보다 긴지도 찾아보세요.</p></div>
+      <div class="widget" data-widget="modulo" data-kernel="axpy" data-contract="issue"></div>
+
+      <h3>MaxLive개로 할당되지 않는 루프</h3>
+      <p>직선 코드에서는 MaxLive개면 충분했습니다. 루프에서는 수명이 kernel 끝을 넘어 다음 반복으로 이어지므로 수명을 구간이 아니라 원 위의 호(circular arc)로 봐야 합니다. 호들의 간섭 그래프는 MaxLive개로 칠해지지 않을 수 있습니다. 가장 작은 예를 만들어 봅니다. II=3인 루프에 값 A, B, C가 있고, 각각 residue {0,1}, {1,2}, {2,0}에서 살아 있다고 합시다.</p>
+      <div class="tbl-wrap">
+        <table class="sched">
+          <thead><tr><th>값</th><th>residue 0</th><th>residue 1</th><th>residue 2</th></tr></thead>
+          <tbody>
+            <tr><td class="c">A</td><td>●</td><td>●</td><td></td></tr>
+            <tr><td class="c">B</td><td></td><td>●</td><td>●</td></tr>
+            <tr><td class="c">C</td><td>●</td><td></td><td>●</td></tr>
+            <tr><td class="c">live</td><td>2</td><td>2</td><td>2</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>어느 residue에서도 값 둘만 살아 있으므로 MaxLive는 2입니다. 그런데 A와 B는 residue 1에서, B와 C는 2에서, C와 A는 0에서 겹칩니다. 세 값이 서로 모두 간섭하므로, 값마다 반복 내내 같은 레지스터를 써야 한다면 3개가 필요합니다. kernel을 두 번 펼치면 주기가 6이 되고 사본 A0, B0, C0, A1, B1, C1은 이웃한 것끼리만 겹치는 길이 6의 고리를 이룹니다. 짝수 고리는 두 색으로 칠할 수 있으므로 {A0, C0, B1}과 {B0, A1, C1}에 레지스터를 하나씩 주면 2개로 충분합니다 <span class="ev ev-calc">계산</span>. 펼침이 이름 문제뿐 아니라 필요한 레지스터 수까지 바꿀 수 있다는 뜻입니다. Rau·Lee·Tirumalai·Schlansker(PLDI 1992)는 이런 주기적 수명을 MVE와 rotating register 환경에서 할당하는 방법들을 비교했습니다.</p>
+
+      <h3>수명을 줄이는 스케줄링</h3>
+      <p>압력은 스케줄의 결과이므로 스케줄러가 처음부터 수명을 짧게 만들도록 할 수 있습니다. Huff(PLDI 1993)의 lifetime-sensitive modulo scheduling은 연산을 생산자와 소비자에 가깝게 놓아 수명의 합을 줄이는 것을 목표로 삼습니다. Llosa 등의 Swing Modulo Scheduling(PACT 1996)은 연산을 배치하는 순서를 정할 때 이미 배치된 이웃이 한쪽(선행자 쪽 또는 후행자 쪽)에만 있도록 해서, 각 연산이 이웃 가까이에 놓이게 합니다. Eichenberger와 Davidson의 stage scheduling(MICRO 1995)은 modulo 스케줄을 얻은 뒤 연산을 II의 배수만큼 옮깁니다. MRT의 행은 그대로이므로 자원 사용은 바뀌지 않고 수명만 줄어듭니다 <span class="ev ev-paper">논문</span>.</p>
+      <p>AXPY에는 이런 방법이 줄일 수명이 남아 있지 않습니다. toy의 modulo 스케줄 s = {L:0, M:2, A:5, S:6}은 모든 소비자를 생산자의 결과가 나오는 바로 그 cycle에 놓으므로 수명이 이미 계약이 허용하는 최소입니다 <span class="ev ev-toy">toy</span>. 여기서 더 줄이려면 스케줄이 아니라 계약을 바꿔야 하고, 그 차이가 9와 3이었습니다.</p>
+
+      <h2 id="buffers">SRAM 버퍼로 옮기면</h2>
+      <p><a href="08-tiles.html">8장</a>의 타일 파이프라인에서 같은 계산을 버퍼 단위로 다시 하게 됩니다. 아래 대응은 이 교재의 해석입니다 <span class="ev ev-interp">해석</span>.</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>레지스터 (이 장)</th><th>SRAM 버퍼 (8장)</th></tr></thead>
+          <tbody>
+            <tr><td>레지스터 하나</td><td>버퍼 slot 하나 (예: 입력 버퍼 x0, x1)</td></tr>
+            <tr><td>값 하나</td><td>타일 버전 하나 (타일 k의 입력 데이터)</td></tr>
+            <tr><td>수명 [issue, max(commit, 마지막 소비자) + 1)</td><td>[채우기(DMA) 시작, 마지막 읽기 끝)</td></tr>
+            <tr><td>MaxLive ≥ ⌈Σℓ / II⌉</td><td>동시에 붙잡힌 버퍼 수의 하한</td></tr>
+            <tr><td>MVE 배수 ⌈ℓ / II⌉</td><td>버퍼 수 B ≥ ⌈H / II_tile⌉ (H: 버퍼를 붙잡는 시간)</td></tr>
+            <tr><td>재사용이 만드는 WAR</td><td>버퍼 재사용 의존(buffer-reuse edge) T(k)→L(k+B)</td></tr>
+            <tr><td>spill</td><td>더 큰 메모리로 내보냈다가 다시 들여오기</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>대응이 가장 잘 맞는 곳은 수명의 시작입니다. DMA는 버퍼를 한 cycle에 채우지 않고 전송 구간 내내 조금씩 씁니다. 그래서 버퍼 slot은 채우기를 시작하는 순간부터 붙잡혀 있어야 하고, toy 레지스터 계약처럼 "발행부터" 세는 쪽이 실제 동작과 맞습니다. EQ 레지스터처럼 "완료 순간에만 기록된다"고 가정하고 slot을 앞당겨 재사용하는 방법은 쓸 수 없습니다.</p>
+      <p>대응이 깨지는 곳도 있습니다. 버퍼는 크기가 제각각이고 일부만 읽힐 수 있습니다. 반환 시점을 알리려면 완료 flag 같은 이벤트가 필요합니다(<a href="09-async.html">9장</a>). toy의 <code>validate_timeline()</code>은 작업 구간의 겹침만 보고 이 값 수명은 검사하지 않습니다. 그 허점과 고치는 법은 <a href="11-validation.html">11장</a>에서 다룹니다.</p>
+
+      <h2 id="check">확인 문제와 실습</h2>
+      <p>처음의 질문으로 돌아가면, "이 스케줄에 레지스터가 몇 개 필요한가"는 계약 없이는 답이 없는 질문입니다. 9와 3은 같은 스케줄을 서로 다른 하드웨어 약속 아래에서 센 결과이고, 그 약속의 차이는 interrupt 처리, latency가 바뀐 다음 세대와의 호환, kernel 코드 크기로 돌아옵니다. 아래 문제로 이 계산을 다시 해 보세요.</p>
+
+      <details class="predict">
+        <summary>1. 내적 루프 s += x[i]·y[i]의 modulo 스케줄은 II=2, s = {Lx:0, Ly:1, M:3, A:6}입니다(load 2개가 LD 하나를 나눠 씀). A는 다음 반복의 A가 읽는 누산값을 만듭니다. 두 계약에서 값별 수명, MaxLive 하한, MVE 배수를 구하세요.</summary>
+        <p>toy 계약: Lx [0, max(2,3)+1) = [0,4) 길이 4, Ly [1,4) 길이 3, M [3,7) 길이 4이고, A는 다음 반복의 A가 6 + II = 8에 읽으므로 [6,9) 길이 3입니다. 합 14, MaxLive ≥ ⌈14/2⌉ = 7, MVE 배수 max⌈ℓ/2⌉ = 2. EQ 계약: Lx [2,4) 2, Ly [3,4) 1, M [6,7) 1, A [7,9) 2로 합 6, MaxLive ≥ 3, MVE 배수 1입니다 <span class="ev ev-calc">계산</span>. 누산값처럼 반복 경계를 넘는 값은 소비자가 다음 반복에 있으므로 수명에 II가 더해집니다. modulo 위젯의 <strong>kernel</strong>을 dot으로 바꾸면 두 계약에서 MaxLive 7과 3, MVE 배수 2와 1을 확인할 수 있습니다.</p>
+      </details>
+      <details class="predict">
+        <summary>2. toy 계약에서 AXPY를 II=2로 놓으면 MaxLive 하한은 얼마이고, 실제 정점과 같습니까?</summary>
+        <p>하한은 ⌈9/2⌉ = 5입니다. residue로 세면 L [2i, 2i+3)은 residue 0에 2, residue 1에 1; M [2i+2, 2i+6)은 각각 2, 2; A [2i+5, 2i+7)은 각각 1, 1입니다. 합은 residue 0에서 5, residue 1에서 4이므로 정점 5로 하한과 같습니다. 앞 절 표의 II=2 행과도 일치합니다.</p>
+      </details>
+      <details class="predict">
+        <summary>3. EQ 계약으로 레지스터 3개를 쓰는 AXPY 코드가 cycle 9의 bundle을 발행한 직후 interrupt를 받아 drain합니다. 복귀 뒤 어느 연산이 틀린 값을 읽습니까?</summary>
+        <p>cycle 9 직후 rM에는 M<sub>5</sub>(commit 10), M<sub>6</sub>(commit 11), M<sub>7</sub>(commit 12)이 기다리고 있습니다. drain 뒤 rM에는 M<sub>7</sub>의 값만 남습니다. cycle 10 자리의 A<sub>5</sub>와 cycle 11 자리의 A<sub>6</sub>가 각각 M<sub>5</sub>, M<sub>6</sub> 대신 M<sub>7</sub>의 값을 읽습니다. rL은 마지막 L<sub>7</sub>이 cycle 9에 이미 commit되어 영향이 없습니다.</p>
+      </details>
+      <details class="predict">
+        <summary>4. 레지스터 4개(r0–r3)가 있고 64비트 값은 (r0,r1) 또는 (r2,r3)에만 둘 수 있습니다. 32비트 값 a [0,4), b [0,4)와 64비트 값 c [2,3)이 있을 때 할당할 수 있습니까? 시작 순서로 아무 빈 레지스터나 주는 방법은 항상 성공합니까?</summary>
+        <p>cycle 2에 필요한 칸은 1 + 1 + 2 = 4라 개수는 맞고, a→r0, b→r1, c→(r2,r3)로 할당할 수 있습니다. 하지만 a와 b를 먼저 방문하면서 a→r1, b→r2처럼 쌍을 하나씩 깨뜨리면 c를 놓을 곳이 없습니다. interval 할당이 MaxLive개로 충분하다는 증명은 "빈 레지스터 아무거나"가 똑같이 쓸모 있다는 전제에 기대는데, 쌍 제약이 그 전제를 깨뜨립니다.</p>
+      </details>
+      <details class="predict">
+        <summary>5. 레지스터가 8개뿐입니다. AXPY II=1 스케줄을 그대로 두고 반복마다 M 값을 하나씩 spill하면 정점이 8 이하로 내려갑니까? 반복당 LD 수요와 ResMII는 어떻게 됩니까?</summary>
+        <p>내려가지 않습니다. M<sub>i</sub>의 구간 [i+2, i+6)은 spill store가 commit cycle i+5에 읽어도 그대로이고, reload 값의 구간이 새로 더해져 수명 합이 9보다 커집니다. II=1에서 하한 ⌈Σℓ/1⌉도 9보다 커집니다. 동시에 반복당 load가 2개(원래 L과 reload)가 되어 LD 수요 2, ResMII ≥ 2이고, store도 2개라 ST 하한도 2입니다. 어차피 II가 2가 된다면, spill 없이 II=2로 재스케줄해 정점 5를 얻는 쪽(앞 절 표)이 낫습니다.</p>
+      </details>
+
+      <div class="callout try"><span class="label">toy에서 해 보기</span>
+        <pre><code>python3 -m vliw_lab axpy --n 8 --registers 9
+python3 -m vliw_lab axpy --n 8 --registers 8
+python3 -m vliw_lab axpy --n 8 --algorithm serial --registers 3
+python3 -m vliw_lab axpy --schedule-input ii4.json --registers 3
+python3 -m exercises.check --exercise 4</code></pre>
+        <p>셋째 명령의 serial 스케줄은 반복을 하나씩 끝내므로 정점이 2입니다 <span class="ev ev-toy">toy</span>. 넷째 명령의 <code>ii4.json</code>은 <a href="#phase">단계 순서 절</a>의 한 줄짜리 Python으로 만듭니다.</p></div>
+
+
+      <h2 id="refs">참고 자료</h2>
+      <ol class="refs">
+        <li>vliw-lab 소스: <a href="../vliw_lab/registers.py">vliw_lab/registers.py</a> (수명 계약, <code>allocate()</code>), <a href="../exercises/README.md">exercises/README.md</a> (과제 4).</li>
+        <li>V. Kathail, M. Schlansker, B. R. Rau. <a href="https://trimaran.org/docs/hpl-pd.pdf">HPL-PD Architecture Specification: Version 1.1</a>. HP Labs HPL-93-80 (R.1), 2000. §3.2에서 EQ 기계와 LEQ 기계를 정의합니다.</li>
+        <li>M. Lam. <a href="https://doi.org/10.1145/53990.54022">Software pipelining: an effective scheduling technique for VLIW machines</a>. PLDI 1988. Modulo variable expansion.</li>
+        <li>B. R. Rau, M. Lee, P. P. Tirumalai, M. S. Schlansker. <a href="https://doi.org/10.1145/143095.143141">Register allocation for software pipelined loops</a>. PLDI 1992.</li>
+        <li>P. B. Gibbons, S. S. Muchnick. <a href="https://doi.org/10.1145/12276.13312">Efficient instruction scheduling for a pipelined architecture</a>. SIGPLAN Symposium on Compiler Construction 1986.</li>
+        <li>J. R. Goodman, W.-C. Hsu. <a href="https://doi.org/10.1145/55364.55407">Code scheduling and register allocation in large basic blocks</a>. ICS 1988.</li>
+        <li>S. Hack, D. Grund, G. Goos. <a href="https://doi.org/10.1007/11688839_20">Register Allocation for Programs in SSA-Form</a>. CC 2006. (strict SSA의 간섭 그래프가 chordal임)</li>
+        <li>R. A. Huff. <a href="https://doi.org/10.1145/155090.155115">Lifetime-sensitive modulo scheduling</a>. PLDI 1993.</li>
+        <li>J. Llosa, A. González, E. Ayguadé, M. Valero. <a href="https://doi.org/10.1109/PACT.1996.554030">Swing Modulo Scheduling: a lifetime-sensitive approach</a>. PACT 1996.</li>
+        <li>A. E. Eichenberger, E. S. Davidson. <a href="https://doi.org/10.1109/MICRO.1995.476843">Stage scheduling: a technique to reduce the register requirements of a modulo schedule</a>. MICRO-28, 1995.</li>
+        <li>R. Castañeda Lozano, M. Carlsson, G. Hjort Blindell, C. Schulte. <a href="https://arxiv.org/abs/1804.02452">Combinatorial Register Allocation and Instruction Scheduling</a>. ACM TOPLAS 2019 (Unison).</li>
+        <li>K. D. Cooper, L. Torczon. <em>Engineering a Compiler</em>, 3판. 레지스터 할당과 instruction scheduling 장.</li>
+      </ol>
+    </article>
+  </main>
+</div>
+<script src="assets/refs.js"></script>
+<script src="assets/cite-index.js"></script>
+<script src="assets/course.js"></script>
+<script src="assets/engine-core.js"></script>
+<script src="assets/engine-accel.js"></script>
+<script src="assets/w-core.js"></script>
+<script src="assets/w-accel.js"></script>
+</body>
+</html>

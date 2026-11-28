@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PL·최근 연구 · VLIW 컴파일러 교재</title>
+<link rel="stylesheet" href="assets/course.css">
+<link rel="stylesheet" href="assets/w-core.css">
+<link rel="stylesheet" href="assets/w-accel.css">
+<meta name="book-source-commit" content="76933671f1b8ea76f4538c73a38dd5d4045189b3"></head>
+<body>
+<div class="layout">
+  <aside class="sidebar" aria-label="목차"></aside>
+  <button class="menu-btn" type="button" aria-label="목차 열기">☰ 목차</button>
+  <main>
+    <article class="content">
+      <div class="kicker">VI. PL 연구 · 13장</div>
+      <h1>PL·최근 연구: 같은 낱말 “schedule”, 다른 결정 변수</h1>
+      <p class="lede">Halide 논문의 schedule은 루프를 어떻게 쪼개고 어디서 계산할지를 정합니다. Unison의 schedule은 명령마다 발행 cycle을 정합니다. TauLang은 텐서를 어느 slice에 둘지와 발행 cycle을 함께 정합니다. Filament의 timeline type은 회로의 신호가 어느 cycle 구간에 유효한지를 적습니다. 네 논문 모두 “schedule”이라고 쓰지만 결정 변수가 다릅니다. “Exo의 schedule로 II=1을 얻었다” 같은 문장은 층위가 맞지 않습니다. 이 장은 먼저 네 층의 지도를 그리고, 그 위에 연구를 하나씩 올립니다.</p>
+
+      <dl class="chapter-meta">
+        <dt>선행</dt><dd><a href="02-contract.html">2장</a>(EQ/LEQ, occupancy, encoding), <a href="05-modulo.html">5장</a>(II, stage), <a href="06-registers.html">6장</a>(수명과 phase ordering), <a href="08-tiles.html">8장</a>·<a href="09-async.html">9장</a>(타일, 정적 블록과 flag), <a href="10-search.html">10장</a>·<a href="11-validation.html">11장</a>(탐색 상태, 검사기). <a href="12-implementations.html">12장</a>의 일곱 역할.</dd>
+        <dt>목표</dt><dd>논문의 “schedule”이 어느 층의 결정인지 판정합니다. 연구마다 기계·의미 모델의 전제, 보장(최적인가, 검증되었는가, 타입으로 막는가), 구현 공개 여부, 평가 대상을 노트 양식으로 적습니다. 가속기 VLIW 컴파일러로 옮길 수 있는 것과 없는 것을 구분합니다.</dd>
+        <dt>범위 밖</dt><dd>각 논문의 증명과 알고리즘 세부, 재현 실험, HLS 도구 사용법. 공개 컴파일러 소스는 12장에서 다룹니다.</dd>
+        <dt>toy</dt><dd><a href="../vliw_lab/modulo.py"><code>modulo.py</code></a>, <a href="../vliw_lab/exact.py"><code>exact.py</code></a>, <a href="../vliw_lab/accelerator.py"><code>accelerator.py</code></a>. <code>python3 -m vliw_lab modulo --shared-memory</code></dd>
+      </dl>
+
+      <h2 id="layers">“schedule”이 가리키는 네 층</h2>
+      <p>예제는 toy의 AXPY, <code>y[i] = 3·x[i] + 7</code>입니다. 같은 프로그램에 대해 네 종류의 결정을 내릴 수 있고, 연구마다 이 중 하나나 둘을 “schedule”이라고 부릅니다.</p>
+
+      <div class="callout def"><span class="label">정의 · 이 장의 네 층</span>
+        <p><strong>L1 루프 변환(loop transformation)</strong>: 루프 순서, 분할과 타일, vector화, 계산 위치, 버퍼를 둘 메모리 수준, 특수 명령 치환. 결과는 여전히 순차 의미를 가진 프로그램입니다. <strong>L2 공간 배치(spatial placement)</strong>: 텐서·버퍼를 어느 bank·slice·타일에 두고, 연산을 어느 유닛에 맡길지. <strong>L3 발행 cycle 배정(issue-cycle assignment)</strong>: 명령마다 발행 cycle과 slot, 루프라면 II와 stage. <strong>L4 하드웨어 제어 timing</strong>: 회로 모듈의 입력·출력이 유효한 cycle 구간과 재시작 간격, 그리고 그것을 정적 timing으로 제어할지 완료 신호로 제어할지.</p></div>
+
+      <figure>
+        <svg viewBox="0 0 720 392" role="img" aria-label="네 층 지도. L1 루프 변환, L2 공간 배치, L3 발행 cycle 배정, L4 하드웨어 제어 timing. 각 층의 결정과 AXPY 예, 대표 연구. L2의 bank 공유 결정이 L3의 II를 1에서 2로 바꾼다">
+          <defs>
+            <marker id="ar13a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="var(--ink-3)"/>
+            </marker>
+          </defs>
+          <text x="16" y="22" font-size="12.5" fill="var(--ink-3)">층</text>
+          <text x="196" y="22" font-size="12.5" fill="var(--ink-3)">AXPY에서 정하는 것</text>
+          <text x="470" y="22" font-size="12.5" fill="var(--ink-3)">대표 연구 · 교재</text>
+          <rect x="12" y="32" width="696" height="78" rx="8" fill="var(--def-bg)" stroke="var(--def)"/>
+          <text x="22" y="62" font-size="15" fill="var(--ink)">L1 루프 변환</text>
+          <text x="22" y="84" font-size="12" fill="var(--ink-2)">순차 의미 유지</text>
+          <text x="196" y="62" font-size="13" fill="var(--ink)">i를 4개씩 쪼개 vector화,</text>
+          <text x="196" y="82" font-size="13" fill="var(--ink)">x 타일을 SRAM 두 칸에 번갈아</text>
+          <text x="470" y="62" font-size="13" fill="var(--ink)">Halide · Exo · Exo 2</text>
+          <text x="470" y="82" font-size="13" fill="var(--ink)">Diospyros · Isaria · Hydride</text>
+          <text x="470" y="100" font-size="12" fill="var(--ink-3)">8장</text>
+          <rect x="12" y="120" width="696" height="78" rx="8" fill="var(--key-bg)" stroke="var(--key)"/>
+          <text x="22" y="150" font-size="15" fill="var(--ink)">L2 공간 배치</text>
+          <text x="22" y="172" font-size="12" fill="var(--ink-2)">어디에</text>
+          <text x="196" y="150" font-size="13" fill="var(--ink)">x→bank0, y→bank1</text>
+          <text x="196" y="170" font-size="13" fill="var(--ink)">또는 둘 다 bank0</text>
+          <text x="470" y="150" font-size="13" fill="var(--ink)">TauLang(L2+L3)</text>
+          <text x="470" y="170" font-size="13" fill="var(--ink)">MLIR-AIR herd 배치(12장)</text>
+          <text x="470" y="188" font-size="12" fill="var(--ink-3)">3장 · 8장</text>
+          <rect x="12" y="208" width="696" height="78" rx="8" fill="var(--try-bg)" stroke="var(--try)"/>
+          <text x="22" y="238" font-size="15" fill="var(--ink)">L3 발행 cycle</text>
+          <text x="22" y="260" font-size="12" fill="var(--ink-2)">언제, 어느 slot</text>
+          <text x="196" y="238" font-size="13" fill="var(--ink)">s = {L:0, M:2, A:5, S:6}, II = 1</text>
+          <text x="196" y="258" font-size="13" fill="var(--ink)">레지스터 배정</text>
+          <text x="470" y="238" font-size="13" fill="var(--ink)">Unison · CompCert KVX</text>
+          <text x="470" y="258" font-size="13" fill="var(--ink)">TauLang · 구조 충돌 모델</text>
+          <text x="470" y="276" font-size="12" fill="var(--ink-3)">4 · 5 · 6 · 10 · 11장</text>
+          <rect x="12" y="296" width="696" height="78" rx="8" fill="var(--src-bg)" stroke="var(--src)"/>
+          <text x="22" y="326" font-size="15" fill="var(--ink)">L4 하드웨어 timing</text>
+          <text x="22" y="348" font-size="12" fill="var(--ink-2)">회로 인터페이스</text>
+          <text x="196" y="326" font-size="13" fill="var(--ink)">mul 입력 [T, T+1), 출력 [T+3, T+4),</text>
+          <text x="196" y="346" font-size="13" fill="var(--ink)">T마다 새 입력 (재시작 간격 1)</text>
+          <text x="470" y="326" font-size="13" fill="var(--ink)">Dahlia · Calyx</text>
+          <text x="470" y="346" font-size="13" fill="var(--ink)">Filament · Piezo</text>
+          <text x="470" y="364" font-size="12" fill="var(--ink-3)">2장 · 9장</text>
+          <path d="M670,174 L670,226" fill="none" stroke="var(--bad)" stroke-width="1.8" marker-end="url(#ar13a)"/>
+          <text x="636" y="148" font-size="12" fill="var(--bad)">bank 공유</text>
+          <text x="636" y="164" font-size="12" fill="var(--bad)">II 1→2</text>
+        </svg>
+        <figcaption>그림 13-1. 네 층의 지도. 층 사이 결정은 서로 영향을 줍니다. 빨간 화살표는 toy에서 확인한 L2→L3 결합입니다(아래 예측 문제).</figcaption>
+      </figure>
+
+      <p>L1의 결과는 여전히 순차 프로그램이므로, L1 도구가 보장하는 정확성은 “변환 전과 같은 값을 계산한다”입니다. L3의 결과는 cycle이 붙은 프로그램이므로, 정확성에는 latency와 자원 계약을 지킨다는 조건이 더해집니다. L4는 고정된 ISA가 아니라 회로를 만드는 쪽이라서, 컴파일러가 pipeline register를 더하거나 모듈의 timing 자체를 정할 수 있습니다. 고정 ISA의 컴파일러에게 L4의 timing은 바꿀 수 없는 입력, 즉 12장의 ① 기계 모델입니다.</p>
+
+      <details class="predict">
+        <summary>먼저 계산해 보기: x와 y를 같은 bank에 두는 결정은 어느 층입니까? 그 결정으로 어느 층의 어떤 숫자가 바뀝니까?</summary>
+        <p>L2입니다. toy에서 <code>modulo</code>는 II=1, s={L:0, M:2, A:5, S:6}이고, <code>modulo --shared-memory</code>는 ResMII 2, II=2, s={L:0, M:2, A:5, S:7}입니다 <span class="ev ev-toy">toy</span>. 한 반복의 load와 store가 같은 bank 포트 하나를 나눠 쓰므로 반복마다 포트 2 cycle이 필요합니다. stage 수도 ⌊6/1⌋+1=7에서 ⌊7/2⌋+1=4로 바뀝니다 <span class="ev ev-calc">계산</span>. 배치를 먼저 고정하고 나중에 발행 cycle을 정하면, L3 단계에서 이 손실을 되돌릴 수 없습니다. TauLang이 겨냥하는 문제가 이 결합입니다.</p>
+      </details>
+
+      <div class="callout key"><span class="label">핵심</span>
+        <p>논문을 읽을 때 첫 줄에 “이 논문의 schedule은 어느 층의 결정 변수인가”를 적습니다. 층이 다른 결과끼리는 숫자를 비교하지 않습니다. 층이 같더라도 기계 모델(EQ/LEQ, interlock 여부, 자원 모델의 해상도)이 다르면 비교하지 않습니다.</p></div>
+
+      <h2 id="user-schedules">코드 모양을 정하는 층: Halide에서 Exo 2까지, 그리고 ISA 명세에서 만든 vectorizer</h2>
+      <p>L1 연구의 공통 질문은 “누가 최적화를 고르고, 누가 그 정확성을 책임지는가”입니다. Halide는 알고리즘과 schedule을 분리했고, Exo는 하드웨어 대상 정의까지 사용자 라이브러리로 옮겼으며, Exo 2는 scheduling 연산 자체를 사용자가 만들게 했습니다. 같은 층의 다른 가지인 Diospyros·Isaria·Hydride는 “어떤 명령으로 표현할지”를 탐색이나 합성으로 정합니다.</p>
+
+      <h3>Halide → Exo → Exo 2</h3>
+      <p><strong>Halide</strong>(Ragan-Kelley et al., <a href="https://doi.org/10.1145/2491956.2462176">PLDI 2013</a>)는 영상 처리 pipeline에서 알고리즘(무엇을 계산하는가)과 schedule(어떤 순서·저장·재계산으로 계산하는가)을 따로 쓰게 합니다. 논문 제목이 말하듯 schedule이 조정하는 축은 병렬성, 지역성, 재계산입니다 <span class="ev ev-paper">논문</span>. <strong>Exo</strong>(Ikarashi et al., <a href="https://doi.org/10.1145/3519939.3523446">PLDI 2022</a>)는 “exocompilation”을 내세웁니다. 하드웨어 명령, 특수 메모리, 가속기 설정 상태를 사용자 라이브러리에 정의하고, 사용자가 고른 rewrite를 컴파일러가 동등성과 메모리 안전성 관점에서 검사합니다 <span class="ev ev-paper">논문</span>. <strong>Exo 2</strong>(Ikarashi et al., <a href="https://doi.org/10.1145/3669940.3707218">ASPLOS 2025</a>, <a href="https://arxiv.org/abs/2411.07211">arXiv</a>)는 scheduling 언어가 “자라도록” 설계해야 한다고 주장합니다. 신뢰하는 작은 primitive를 조합해 사용자가 scheduling 연산을 컴파일러 밖에서 정의하게 하고, 이를 위해 코드를 바꾸는 action, 코드를 묻는 inspection, 코드를 가리키는 reference를 묶은 Cursors를 제안합니다. 저자들은 80개가 넘는 kernel에서 scheduling 코드 총량을 약 10배(한 자릿수 차수) 줄이고 세 플랫폼에서 최신 구현과 견줄 만한 성능을 보고합니다 <span class="ev ev-paper">논문</span>.</p>
+      <p>AXPY로 보면 L1의 schedule은 대략 다음과 같은 지시입니다(특정 언어 문법이 아닌 의사 코드).</p>
+<pre><code>y[i] = 3*x[i] + 7                 # 알고리즘
+split(i, io, ii, 4); vectorize(ii) # schedule: 4개씩 묶어 vector 명령으로
+stage(x, SRAM, buffers=2)          # schedule: x 타일을 SRAM 두 칸에 번갈아
+replace(ii-body, vec_fma4)         # schedule: 사용자 정의 하드웨어 명령으로 치환</code></pre>
+      <p>이 지시들 어디에도 cycle이 없습니다. 바뀐 프로그램은 백엔드(12장의 일곱 칸)로 넘어가서야 II와 bank 충돌이 정해집니다.</p>
+
+      <details class="predict">
+        <summary>먼저 생각해 보기: Exo로 AXPY를 4-wide vector 명령과 double buffering으로 바꿨고, Exo는 변환이 동등하다고 확인했습니다. 이 보장은 L3의 어떤 성질을 보장합니까?</summary>
+        <p>L3의 성질은 하나도 보장하지 않습니다. Exo가 확인하는 것은 순차 의미에서의 동등성과 메모리 안전성입니다 <span class="ev ev-paper">논문</span>. 바뀐 프로그램이 II=1로 돌지, 두 버퍼가 같은 bank에 놓여 II가 2가 될지, 버퍼 재사용 의존을 지키는 동기화가 올바르게 들어갈지는 아래 층이 정합니다 <span class="ev ev-interp">해석</span>. 8장의 <code>--drop-reuse</code> 버그는 L1 변환이 맞아도 L3·동기화 층에서 생길 수 있습니다.</p>
+      </details>
+
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th></th><th>Halide (PLDI 2013)</th><th>Exo (PLDI 2022)</th><th>Exo 2 (ASPLOS 2025)</th></tr></thead>
+          <tbody>
+            <tr><th>문제</th><td>영상 처리 pipeline의 순서·저장·재계산 선택</td><td>새 가속기를 컴파일러 수정 없이 지원</td><td>scheduling 연산 집합을 사용자가 확장</td></tr>
+            <tr><th>모델 전제</th><td>순차 의미의 배열 함수</td><td>명령·메모리·설정 상태를 라이브러리로 기술</td><td>신뢰하는 primitive 위의 사용자 라이브러리</td></tr>
+            <tr><th>보장</th><td>schedule은 결과값을 바꾸지 않음(언어 설계)</td><td>rewrite의 동등성·메모리 안전성 검사</td><td>primitive 조합의 안전성</td></tr>
+            <tr><th>구현</th><td><a href="https://github.com/halide/Halide">공개</a></td><td><a href="https://github.com/exo-lang/exo">공개</a></td><td>같은 저장소</td></tr>
+            <tr><th>평가</th><td>영상 처리 pipeline, 멀티코어 CPU와 GPU. 손으로 조정한 C·intrinsic·CUDA 대비(저자 보고)</td><td>내장 신경망 가속기와 AVX-512의 GEMM·CNN kernel</td><td>세 플랫폼, 80개 이상 kernel</td></tr>
+            <tr><th>교재 연결</th><td colspan="3">8장(타일 크기, double buffering). 12장 일곱 칸보다 앞 단계</td></tr>
+            <tr><th>옮길 것</th><td colspan="3">타일·버퍼·특수 명령 선택을 kernel 작성자에게 얼마나 열지 정하는 설계 축. 단, 이 층의 정확성은 cycle 정확성을 포함하지 않습니다.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>ISA 명세에서 vectorizer를: Diospyros, Isaria, Hydride</h3>
+      <p><strong>Diospyros</strong>(VanHattum, Nigam, Lee, Bornholt, Sampson, <a href="https://doi.org/10.1145/3445814.3446707">ASPLOS 2021</a>)는 DSP의 작은 선형대수 kernel을 대상으로 합니다. 논문은 DSP가 VLIW와 vector 명령 집합을 노출해 병렬화 부담을 컴파일러와 프로그래머에게 넘긴다고 설명하고, 기호 평가(symbolic evaluation)로 스칼라 프로그램의 명세를 얻은 뒤 equality saturation으로 vector화와 데이터 배치를 탐색합니다. 대상은 4-wide 부동소수점 SIMD를 가진 Tensilica Fusion G3이고, 결과는 C vector intrinsic으로 낮춰 DSP 툴체인이 컴파일합니다. 저자들은 Tensilica SDK 라이브러리 대비 기하평균 3.1배를 보고합니다 <span class="ev ev-paper">논문</span>.</p>
+      <p><strong>Isaria</strong>(Thomas, Bornholt, <a href="https://doi.org/10.1145/3617232.3624873">ASPLOS 2024</a>, <a href="https://sgt-pl.com/papers/compgen.pdf">PDF</a>)는 이 rewrite 규칙을 손으로 쓰지 않습니다. 실행 가능한 interpreter 형태의 ISA 명세를 입력으로 받아 건전한(sound) rewrite 규칙을 합성하고, 규칙 사이의 단계(phase) 구조를 찾아 적용 순서를 정합니다. 저자들은 생성한 컴파일러의 kernel이 Tensilica SDK 라이브러리보다 최대 6.9배, Tensilica clang 자동 vector화보다 최대 25배 빠르다고 보고합니다 <span class="ev ev-paper">논문</span>. <strong>Hydride</strong>(Kothari et al., <a href="https://doi.org/10.1145/3620665.3640385">ASPLOS 2024</a>)는 공급사가 낸 pseudocode 명세를 실행 가능한 형식 의미로 바꾸고, 여러 ISA의 명령을 묶는 중간 표현 AutoLLVM IR과 합성 기반 코드 생성기를 자동으로 만듭니다. 대상은 x86, Hexagon HVX, ARM이고, 저자들은 이것으로 만든 Halide 컴파일러가 Hexagon에서 기존 Halide 컴파일러와 비슷하고 x86·ARM에서 조금 낫다고 보고합니다 <span class="ev ev-paper">논문</span>.</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th></th><th>Diospyros (ASPLOS 2021)</th><th>Isaria (ASPLOS 2024)</th><th>Hydride (ASPLOS 2024)</th></tr></thead>
+          <tbody>
+            <tr><th>문제</th><td>작은 kernel의 불규칙한 vector화·shuffle</td><td>DSP vectorizer 자체를 자동 생성</td><td>새 ISA로의 재목적화(retargeting)</td></tr>
+            <tr><th>모델 전제</th><td>손으로 쓴 rewrite 규칙, 추상 비용 모델</td><td>ISA interpreter 명세, 추상 비용 모델</td><td>공급사 pseudocode 명세</td></tr>
+            <tr><th>보장</th><td>rewrite가 동등성을 보존(규칙 수준)</td><td>합성한 규칙이 명세에 대해 건전</td><td>명세 기반 합성</td></tr>
+            <tr><th>구현</th><td><a href="https://github.com/cucapra/diospyros">공개</a></td><td>artifact 공개(<a href="https://zenodo.org/records/10058900">Zenodo</a>, 컨테이너; 논문 부록 A). cycle 추정에 쓴 Xtensa toolchain은 비공개</td><td><a href="https://github.com/akothen/Hydride">공개</a></td></tr>
+            <tr><th>평가</th><td>Tensilica Fusion G3, SDK 라이브러리 대비</td><td>Tensilica DSP, SDK·clang 대비</td><td>x86·HVX·ARM, Halide 백엔드 대비</td></tr>
+            <tr><th>교재 연결</th><td colspan="3">12장 일곱 칸보다 앞(② DAG 생성 이전)의 명령 선택. 2장의 slot·명령 형식</td></tr>
+            <tr><th>옮길 것</th><td colspan="3">가속기 ISA가 바뀔 때마다 vector·tensor 명령 선택 규칙을 명세에서 다시 만드는 방식. 이 도구들은 발행 cycle을 정하지 않습니다. Diospyros의 출력도 vendor 툴체인이 다시 bundle로 묶습니다.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="issue-cycle">발행 cycle을 정확히 푸는 연구: Unison, TauLang, 구조 충돌 모델</h2>
+      <p>L3 연구는 12장의 ③④를 정확한 탐색으로 바꾸거나, ①을 더 정밀하게 만듭니다. 세 연구를 읽을 때마다 “무엇을 변수로 두었고, 무엇을 상수로 고정했는가”를 표시해 두세요.</p>
+
+      <h3>Unison: 레지스터 할당과 스케줄을 한 모델로</h3>
+      <p><a href="https://arxiv.org/abs/1804.02452">Castañeda Lozano, Carlsson, Hjort Blindell, Schulte, “Combinatorial Register Allocation and Instruction Scheduling,” TOPLAS 2019</a>는 두 문제를 constraint programming 모델 하나로 풉니다. 초록에 따르면 최신 컴파일러가 쓰는 프로그램 변환 전체를 모델에 담고, 명령 1,000개까지의 중간 크기 함수로 확장되며, 실행 가능한 코드를 냅니다. Hexagon·ARM·MIPS에서 LLVM 대비 평균 추정 속도 향상 1.1–10%, 코드 크기 감소 1.3–3.8%를 보고하고, Hexagon에서는 실제 실행으로 추정이 맞음을 확인했다고 적습니다. 시간 제한 안에서 최적으로 푼 가장 큰 함수는 명령 946개입니다 <span class="ev ev-paper">논문</span>. 구현은 <a href="https://github.com/unison-code/unison">공개</a>되어 있습니다.</p>
+      <p>6장의 “9개 대 3개”와 10장의 “8이 좋은가”가 Unison의 출발점입니다. toy의 <code>axpy --registers 8</code>은 스케줄을 먼저 고정한 뒤 할당하므로 거부됩니다 <span class="ev ev-toy">toy</span>. 통합 모델은 레지스터가 부족하면 발행 시각이나 spill을 함께 바꾸는 해를 찾을 수 있습니다. 이때 “최적”은 Unison의 모델, Unison의 비용 함수, 주어진 시간 제한 안에서의 최적입니다. toy <code>exact</code>의 <code>optimal</code>이 toy 기계 모델 안에서의 최적인 것과 같은 구조입니다.</p>
+
+      <h3>TauLang: 배치와 발행 cycle을 함께</h3>
+      <p><a href="https://arxiv.org/abs/2611.06079">Yang et al., “TauLang: A Language and Compiler for Space-Time Programming on Statically Scheduled Accelerators,” arXiv:2611.06079</a>는 2026-11-04에 처음 공개되고 11-05(v2), 11-09(v3)에 개정된 preprint입니다. 이 장은 v3를 읽었습니다. 대상은 Groq TSP 같은 정적 스케줄 가속기입니다. 초록은 이 기계에 cache, arbiter, 하드웨어 scheduler가 없어 컴파일러가 연산마다 slice와 발행 cycle을 정해야 하고, 따라서 “언제 실행되는가”가 정확성 조건이 된다고 설명합니다 <span class="ev ev-paper">논문</span>.</p>
+      <p>논문의 식 (1)이 이 장의 중심 계산입니다. 생산자 P가 cycle <code>t_issue(P)</code>에 발행되어 <code>d_func(P)</code> cycle 뒤 stream에 결과를 쓰고, 값은 cycle마다 slice 하나씩 이동하며, 소비자 C는 발행 후 <code>d_skew(C)</code> cycle에 피연산자를 읽습니다. P에서 C까지의 hop 수를 δ라 하면 C가 P의 값을 받을 조건은 다음 등식입니다 <span class="ev ev-paper">논문</span>.</p>
+      <div class="math">t_issue(P) + d_func(P) + 1 + δ  =  t_issue(C) + d_skew(C)</div>
+      <p>논문은 이 등식을 저장소를 거치는 의존과 구분합니다. 메모리 bank나 행렬 weight plane에 쓴 값은 다음 쓰기 전까지 남아 있으므로 소비자(여기서는 메모리 읽기 명령)는 commit 뒤 아무 때나 읽으면 되고, 이 의존은 부등식입니다. stream 위의 값은 기다려 주지 않으므로 등식입니다. 그리고 등식 안의 δ가 배치에 따라 정해지므로, 배치와 발행 cycle이 서로를 묶습니다. 하드웨어는 rendezvous 실패나 stream track 충돌을 감지하지 않고 틀린 값을 낼 뿐이라고 논문은 적습니다 <span class="ev ev-paper">논문</span>. 2장의 EQ 모델이 “결과가 정확히 그 cycle에 기록된다”는 쓰기 쪽 등식이라면, stream rendezvous는 “소비자가 정확히 그 cycle에 읽어야 한다”는 읽기 쪽 등식입니다 <span class="ev ev-interp">해석</span>.</p>
+
+      <details class="predict">
+        <summary>먼저 계산해 보기: P가 cycle 10에 발행되고 d_func(P)=2, C는 3 slice 떨어져 있고(δ=3) d_skew(C)=1입니다. C는 몇 cycle에 발행해야 합니까? C를 한 slice 더 멀리 두면? C가 다른 피연산자 때문에 cycle 15에 발행되어야 한다면 배치는 어떻게 됩니까?</summary>
+        <p>t_issue(C) = 10 + 2 + 1 + 3 − 1 = 15 <span class="ev ev-calc">계산</span>. δ=4이면 16입니다. C가 15에 묶여 있다면 등식이 δ=3을 강제하므로, C를 놓을 수 있는 slice가 정해집니다. 반대로 C의 slice를 먼저 정했다면 P의 발행 cycle이 정해집니다. 같은 값을 메모리를 거쳐 보내면, P에서 메모리 쓰기 명령까지와 메모리 읽기 명령에서 C까지는 여전히 stream이므로 각각 식 (1)의 등식이고, 쓰기 commit과 읽기 발행 사이만 부등식이 됩니다. 그래서 C의 발행 시각은 읽기 명령을 언제 두느냐에 따라 자유로워지지만, 쓰기·읽기 명령, bank 포트, 추가 hop을 더 씁니다. 이 경로로 C가 가장 이르게 발행되는 cycle은 15보다 늦습니다 <span class="ev ev-interp">해석</span>.</p>
+      </details>
+
+      <p>구현은 시간을 언어의 일급 값으로 둡니다. 프로그래머가 연산·루프·합성 kernel의 시간을 매개변수로 적을 수 있고, MLIR 위의 timed IR(TauIR)에서 시간을 대수적으로 검증한 뒤, 배치와 cycle 스케줄을 하나의 정수 선형 계획(ILP)으로 풉니다. ILP의 배치 변수는 텐서 버퍼의 위치이고, 기능 slice는 space-first 흐름의 규칙 기반 배치를 그대로 씁니다. 풀이는 CP-SAT로 하며, 평가에서는 solve마다 60초 예산을 주었습니다(사례 연구는 100초, 일부 600초). stream 의존과 명시 시간으로 연결된 연산을 “timing cluster”로 묶어 탐색 공간을 줄이고, 해가 없으면 어긴 시간 지정이나 만족할 수 없는 rendezvous를 보고합니다 <span class="ev ev-paper">논문</span>.</p>
+      <p>평가는 자체 TSP 유사 기계의 cycle 정확 simulator에서 했습니다. 명령 latency와 발행 간격은 저자들의 93-slice SystemVerilog RTL에서 가져왔고 공개된 TSP 매개변수와 맞춘 것이며, 커널마다 가장 작은 크기 하나와 ResNet residual block 하나를 Verilator RTL로 돌려 simulator와 cycle 수가 같음을 확인했습니다. 10개 kernel을 세 크기씩, 30개 사례에서 공동 탐색은 “space-first”(배치를 먼저 고정하고 greedy list scheduler로 스케줄)보다 기하평균 1.40배(1.04–2.22배) 짧은 latency를 냈습니다. 저자들은 이를 ILP 스케줄러 효과 1.13배와 공동 배치 효과 1.24배로 나눕니다. 명시 시간 1–3개를 고정하면 latency가 untimed 결과의 1 cycle 이내에 머물면서 컴파일 시간이 1.72배 줄고, GEMM 블록 1,636개까지 확장된다고 보고합니다 <span class="ev ev-paper">논문</span>.</p>
+
+      <div class="callout warn"><span class="label">TauLang 숫자를 읽는 법</span>
+        <p>1.40배의 기준선은 같은 TauLang 안의 space-first 흐름이고, 측정 장소는 저자들의 simulator입니다. RTL 대조는 작은 사례에서 cycle 수가 같은지 확인한 것이며 성능 측정이 아닙니다. 실리콘 측정이나 상용 Groq 컴파일러와의 비교는 논문에 없습니다. 이 장을 쓰는 시점(2026-11-11) 논문 본문에서 코드 공개 링크를 찾지 못했습니다. 동료 심사 전 preprint라는 점도 함께 적어 두세요.</p></div>
+
+      <h3>구조 충돌 모델: 자원 모델의 해상도</h3>
+      <p><a href="https://doi.org/10.3390/electronics15163522">Hao, Zhang, Zhou, Man, Liu, “Fine-Grained Structural Conflict Modeling for Compile-Time Instruction Scheduling on VLIW ASIPs,” Electronics 15(16):3522, 2026</a>은 L3의 입력인 ① 기계 모델을 다룹니다. 무선 통신용 VLIW ASIP(Sayram)에는 여러 연산을 합친 융합 ALU가 있어서, 복소 곱 같은 명령이 발행 몇 cycle 뒤에 내부 덧셈기 하나를 잠깐 씁니다. 논문은 LLVM 기본 scheduler처럼 기능 유닛 단위로만 자원을 세면 이 충돌을 놓쳐 잘못된 코드를 내거나, 보수적으로 막아 불필요한 NOP을 넣는다고 지적합니다. 논문의 그림 1은 거짓 충돌 하나를 없애 4 cycle 열을 3 cycle로 줄이는 예입니다. 해법은 명령마다 pipeline 단계별 점유를 기록하고 LLVM backend pass로 검사하는 것입니다. 생성한 명령열을 cycle 정확 simulator와 실제 칩에서 돌려 모두 통과했고, in-order 스케줄 대비 평균 23%(PRACH 같은 병렬성 높은 kernel에서 최대 38%), 원자적 실행 대비 평균 66% 실행 시간 감소를 보고합니다 <span class="ev ev-paper">논문</span>. 데이터 가용성 진술은 컴파일러 backend와 프로세서 RTL이 회사 소유라 공개할 수 없고, 단계별 점유를 담은 ISA 설명서는 요청 시 제공한다고 적습니다.</p>
+      <p>이 문제는 2장의 예약표와 같은 문제를 더 세밀한 해상도로 푸는 것입니다. 작은 예로 확인해 봅시다. 명령 V는 발행 후 offset 2에서만 유닛 U를 1 cycle 쓰고, 명령 W는 offset 0에서 U를 씁니다. 둘은 독립입니다.</p>
+      <div class="tbl-wrap">
+        <table class="sched">
+          <thead><tr><th>cycle</th><th>거친 모델: V가 U를 [0,3) 점유</th><th>세밀한 모델: V가 U를 [2,3)만 점유</th></tr></thead>
+          <tbody>
+            <tr><td class="c">0</td><td>V 발행</td><td>V 발행</td></tr>
+            <tr><td class="c">1</td><td>W 불가(U 점유 중)</td><td>W 발행 (U@1)</td></tr>
+            <tr><td class="c">2</td><td>W 불가</td><td>V가 U 사용</td></tr>
+            <tr><td class="c">3</td><td>W 발행</td><td></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>세밀한 모델에서 W를 cycle 2에 발행하면 U@2가 V와 겹치므로 그 한 칸만 금지됩니다 <span class="ev ev-calc">계산</span>. toy의 <code>Use(resource, offset, duration)</code>는 이미 이 해상도를 갖고 있습니다. 12장에서 본 것처럼 LLVM의 <code>AcquireAtCycles</code>도 같은 정보를 담지만, 이 snapshot의 MachinePipeliner는 그 필드를 읽지 않고 발행 cycle부터 예약합니다. 같은 TableGen을 써도 루프 경로에서는 거친 모델로 돌아갑니다 <span class="ev ev-src">소스</span>.</p>
+
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th></th><th>Unison (TOPLAS 2019)</th><th>TauLang (2026 preprint)</th><th>구조 충돌 모델 (Electronics 2026)</th></tr></thead>
+          <tbody>
+            <tr><th>문제</th><td>레지스터 할당 + 명령 스케줄 통합</td><td>정적 가속기의 배치 + 발행 cycle 통합</td><td>융합 유닛의 단계별 자원 충돌</td></tr>
+            <tr><th>모델 전제</th><td>LLVM이 낸 함수 단위, 대상 ISA의 latency·자원</td><td>TSP 유사 기계, 고정 latency, stream rendezvous 등식</td><td>Sayram의 단계별 점유표</td></tr>
+            <tr><th>보장</th><td>시간 제한 안에서 모델 기준 최적(풀린 경우)</td><td>ILP 해는 모델의 시간 제약 만족, 예산 안 최적성은 CP-SAT 상태에 따름</td><td>생성 명령열의 구조 충돌 없음(시험으로 확인)</td></tr>
+            <tr><th>구현</th><td><a href="https://github.com/unison-code/unison">공개</a></td><td>링크 없음</td><td>비공개(회사 소유)</td></tr>
+            <tr><th>평가</th><td>Hexagon·ARM·MIPS 추정, Hexagon 실행</td><td>자체 simulator, 작은 사례 RTL 대조</td><td>simulator와 실제 칩</td></tr>
+            <tr><th>교재 연결</th><td>6·10장</td><td>2·8·9·10장</td><td>2·4장, 12장 ①</td></tr>
+            <tr><th>옮길 것</th><td>작은 hot kernel에서 heuristic의 손실을 재는 기준</td><td>저장 의존(부등식)과 stream 의존(등식)을 IR에서 구분하는 방식, 실패 보고</td><td>기계 모델의 해상도를 정확성 조건으로 다루기</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="verified">검증된 스케줄: CompCert KVX</h2>
+      <p>CompCert에 명령 스케줄링을 넣은 두 연구는 L3의 결과를 기계 검증된 증명과 연결합니다. 첫 편의 대상은 Kalray KVX VLIW 코어입니다. <a href="https://doi.org/10.1145/3428197">Six, Boulmé, Monniaux, “Certified and Efficient Instruction Scheduling: Application to Interlocked VLIW Processors,” OOPSLA 2020</a>은 명령 수준 병렬성이 명시적인 VLIW 코어용 CompCert backend를 제시하고, 이것이 확장 가능하고 효율적인 명령 스케줄링을 갖춘 첫 CompCert backend라고 밝힙니다 <span class="ev ev-paper">논문</span>. 제목에 대상이 “interlocked” VLIW라고 적혀 있다는 점을 기억해 두세요. <a href="https://popl22.sigplan.org/details/CPP-2022-papers/13/Formally-Verified-Superblock-Scheduling">Six, Gourdin, Boulmé, Monniaux, Fasse, Nardino, “Formally Verified Superblock Scheduling,” CPP 2022</a>는 분기를 넘어 명령을 옮기는 superblock scheduler를 CompCert에 넣었습니다. 변환은 신뢰하지 않는 oracle이 제안하고, 증명된 checker가 확인하는 translation validation 구조입니다. 주 checker는 레지스터 liveness를 고려한 superblock 사이의 시뮬레이션 검사이고, hash-consing한 기호 실행 위에서 돕니다. C에서 assembly까지 의미 보존의 기계 검증 증명이 함께 있습니다 <span class="ev ev-paper">논문</span>. 구현은 <a href="https://gricad-gitlab.univ-grenoble-alpes.fr/certicompil/compcert-kvx">compcert-kvx 저장소</a>와 <a href="https://www-verimag.imag.fr/~boulme/CPP_2022/">저자 페이지</a>에서 볼 수 있습니다.</p>
+      <p>interlock이 있는 기계에서는 소비자를 너무 일찍 두어도 하드웨어가 stall로 기다리므로, bundle 사이의 timing은 성능에만 영향을 주고 값에는 영향을 주지 않습니다. 그래서 의미 보존 증명은 cycle 사이의 timing을 다루지 않아도 됩니다. 같은 bundle 안에서 명령들이 피연산자를 언제 읽고 결과를 언제 쓰는지(병렬 의미)는 interlock이 있어도 값을 바꾸므로 의미론에 들어가야 합니다. 노출 파이프라인(EQ 모델) 기계에서는 timing이 값을 바꿉니다. 같은 증명 구조를 쓰려면 의미론 자체에 latency, 같은 cycle의 쓰기·읽기 순서, multi-cycle NOP이 들어가야 합니다 <span class="ev ev-interp">해석</span>. 이 차이가 아래 열린 질문 3번입니다.</p>
+
+      <details class="predict">
+        <summary>먼저 생각해 보기: toy의 <code>validate()</code>를 CompCert checker 자리에 두면 무엇을 놓칩니까? 반대로 interlock 기계용 checker를 노출 파이프라인 기계에 그대로 쓰면 무엇을 놓칩니까?</summary>
+        <p>toy <code>validate()</code>는 주어진 DAG를 믿고 그 edge의 latency 간격과 자원만 확인합니다. DAG에서 alias edge가 빠졌거나 변환 중 opcode가 바뀌었다면 알아채지 못합니다(11장). 의미를 비교하는 checker가 필요한 이유입니다. 반대로 interlock 의미론에서 동등성을 확인하는 checker는, latency 3인 결과를 1 cycle 뒤 bundle에서 읽는 스케줄을 “stall하면 같은 값”이라고 받아들입니다. 노출 파이프라인에서는 그 읽기가 이전 값을 가져옵니다 <span class="ev ev-interp">해석</span>. 두 검사는 서로를 대신하지 못하고, 노출 기계에는 둘을 합친 검사가 필요합니다.</p>
+      </details>
+
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th></th><th>CompCert KVX (OOPSLA 2020)</th><th>Superblock scheduling (CPP 2022)</th></tr></thead>
+          <tbody>
+            <tr><th>문제</th><td>VLIW bundle을 만드는 검증된 backend</td><td>분기를 넘는 검증된 스케줄</td></tr>
+            <tr><th>모델 전제</th><td>interlock이 있는 in-order VLIW(KVX)</td><td>in-order 프로세서, superblock</td></tr>
+            <tr><th>보장</th><td>C→assembly 의미 보존(기계 검증)</td><td>oracle 제안 + 증명된 checker, 의미 보존</td></tr>
+            <tr><th>구현</th><td colspan="2"><a href="https://gricad-gitlab.univ-grenoble-alpes.fr/certicompil/compcert-kvx">공개</a></td></tr>
+            <tr><th>교재 연결</th><td colspan="2">11장(scheduler와 checker 분리, translation validation), 7장(superblock)</td></tr>
+            <tr><th>옮길 것</th><td colspan="2">“제안은 신뢰하지 않고 결과만 검사한다”는 구조. 노출 기계에서는 checker의 의미론에 timing을 넣어야 합니다.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="hardware-time">하드웨어 제어의 시간: Dahlia, Calyx, Filament, Piezo</h2>
+      <p>L4 연구는 가속기 <em>회로</em>를 만드는 언어와 IR입니다. 고정 ISA 컴파일러가 직접 쓰는 도구는 아니지만, 시간과 자원 계약을 타입과 IR로 적는 방법을 보여 줍니다. 네 논문은 저자 목록에 Rachit Nigam과 Adrian Sampson이 공통으로 들어 있는 한 흐름의 연구입니다.</p>
+      <p><strong>Dahlia</strong>(Nigam et al., <a href="https://doi.org/10.1145/3385412.3385974">PLDI 2020</a>)는 HLS용 명령형 언어입니다. 소개 페이지의 예처럼, 한 cycle에 두 번만 읽을 수 있는 메모리에서 병렬 루프가 다섯 값을 읽으려 하면 HLS 컴파일러는 읽기를 여러 cycle로 나눠 면적만 늘고 성능은 덜 늘어납니다. Dahlia는 시간에 민감한 affine type으로 메모리 사용을 정적으로 추적해 이런 설계를 거부합니다 <span class="ev ev-paper">문서</span>. 3장과 12장의 bank 포트 문제를 타입 오류로 바꾼 셈입니다. <strong>Calyx</strong>(Nigam, Thomas, Li, Sampson, <a href="https://doi.org/10.1145/3445814.3446712">ASPLOS 2021</a>)는 가속기 생성기를 위한 IR입니다. component마다 하위 회로(cells), 연결(wires), 실행 순서(control)를 따로 적어 구조와 제어를 분리합니다. <a href="https://calyxir.org">프로젝트 페이지</a>는 CIRCT의 dialect로도 쓸 수 있다고 소개합니다.</p>
+      <p><strong>Filament</strong>(Nigam, Azevedo de Amorim, Sampson, <a href="https://doi.org/10.1145/3591234">PLDI 2023</a>, <a href="https://arxiv.org/abs/2304.10646">arXiv</a>)는 timeline type으로 신호가 유효하거나 필요한 clock cycle 구간을 적습니다. 논문의 곱셈기 예는 다음과 같습니다(두 예를 합쳐 적음).</p>
+<pre><code>comp Mult&lt;T: 3&gt;(@interface[T] go: 1, @[T, T+1] left: 32, @[T, T+1] right: 32)
+    -&gt; (@[T+2, T+3] out: 32);</code></pre>
+      <p>입력은 [T, T+1)에 있어야 하고 출력은 [T+2, T+3)에만 유효합니다. <code>T: 3</code>은 사건 T가 3 cycle마다 다시 일어날 수 있다는 “delay”입니다. 논문은 사건의 delay가 그 사건을 쓰는 어떤 유효 구간의 길이보다도 짧으면 안 된다는 규칙을 둡니다. 포트 하나는 한 번에 값 하나만 들 수 있기 때문입니다 <span class="ev ev-paper">논문</span>. 이 문법으로 toy의 곱셈을 적으면 대응이 바로 보입니다 <span class="ev ev-interp">해석</span>.</p>
+<pre><code>comp ToyMul&lt;T: 1&gt;(@[T, T+1] a: 32, @[T, T+1] b: 32) -&gt; (@[T+3, T+4] out: 32);  // latency 3, MUL 점유 1
+comp ToyMul3&lt;T: 3&gt;(@[T, T+1] a: 32, @[T, T+1] b: 32) -&gt; (@[T+3, T+4] out: 32); // --mul-interval 3</code></pre>
+      <p>출력 구간의 시작이 latency, delay가 occupancy 또는 II에 대응합니다. 출력 구간의 길이가 1이라는 것은 모듈 경계에서 값이 그 cycle에만 선 위에 있다는 뜻이고, TauLang의 stream 등식과 같은 성격입니다 <span class="ev ev-interp">해석</span>. toy의 결과는 레지스터에 기록되어 다음 쓰기까지 남으므로, toy 계약 전체를 적으려면 <code>ToyMul</code> 출력 뒤에 유효 구간이 긴 레지스터 모듈을 붙여야 합니다.</p>
+      <p><strong>Piezo</strong>(Kim, Li, Mohan, Butt, Sampson, Nigam, “Unifying Static and Dynamic Intermediate Languages for Accelerator Generators,” <a href="https://doi.org/10.1145/3689790">OOPSLA 2024</a>, PACMPL 8(OOPSLA2), <a href="https://arxiv.org/abs/2312.16300">arXiv</a>)는 cycle 단위 timing에 기대는 정적 제어와 명시적 신호를 쓰는 동적 제어를 IR 하나에 담습니다. 핵심은 정적 부분이 동적 부분의 refinement라는 관찰입니다. 정적 코드가 허용하는 실행은 같은 의미의 동적 코드가 허용하는 실행의 부분집합입니다. Piezo는 이 관계를 이용해 정적·동적 하위 모듈의 사실을 합쳐 최적화하고, 가능한 곳에서 동적 제어를 정적 제어로 바꿉니다. Calyx의 확장으로 구현했습니다 <span class="ev ev-paper">논문</span>.</p>
+      <p>9장의 정적 블록과 완료 flag 구조는 이 관계로 다시 읽을 수 있습니다. 블록 진입은 flag를 기다리는 동적 제어이고, 블록 안의 <code>T_B + δ(op)</code>는 정적 제어입니다. 정적 계획이 올바르려면 그 계획의 실행이 flag를 기다리는 동적 버전이 허용하는 실행 안에 들어가야 합니다. toy의 <code>accelerator --mode static --jitter</code>가 <code>REJECTED: completion token L0-&gt;T0: done=9, start=4</code>로 거부되는 것은 이 포함 관계가 깨진 사례이고, <code>--mode tokens --jitter --seed 7</code>은 64 cycle로 수치 검사를 통과합니다 <span class="ev ev-toy">toy</span>.</p>
+
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th></th><th>Dahlia (PLDI 2020)</th><th>Calyx (ASPLOS 2021)</th><th>Filament (PLDI 2023)</th><th>Piezo (OOPSLA 2024)</th></tr></thead>
+          <tbody>
+            <tr><th>문제</th><td>HLS 설계의 예측 가능성</td><td>가속기 생성기의 공통 IR</td><td>모듈 timing의 안전한 조합</td><td>정적·동적 제어의 통합</td></tr>
+            <tr><th>모델 전제</th><td>메모리 포트·bank, 논리 시간 단계</td><td>구조와 제어의 분리</td><td>정적 스케줄 pipeline, 사건과 delay</td><td>정적은 동적의 refinement</td></tr>
+            <tr><th>보장</th><td>타입 검사로 자원 과사용 거부</td><td>IR 수준 의미</td><td>타입 검사로 timing·구조 위반 거부</td><td>refinement 관계를 쓰는 변환</td></tr>
+            <tr><th>구현</th><td><a href="https://github.com/cucapra/dahlia">공개</a></td><td><a href="https://github.com/calyxir/calyx">공개</a></td><td><a href="https://github.com/cucapra/filament">공개</a></td><td>Calyx 확장</td></tr>
+            <tr><th>교재 연결</th><td>3장 bank, 12장 Peano bank 주석</td><td>12장 ① ⑥</td><td>2장 latency·occupancy</td><td>9장 정적 블록 + flag</td></tr>
+            <tr><th>옮길 것</th><td colspan="4">시간 구간과 자원 사용을 IR·타입에 적어 검사하는 방식, 정적·동적 제어의 포함 관계. 회로를 새로 만드는 자유(pipeline register 추가 등)는 고정 ISA 컴파일러에 없습니다.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="questions">논문 노트 양식과 열린 질문</h2>
+      <p>연구를 읽을 때마다 아래 양식을 한 장씩 채우세요. TauLang을 예로 채운 열을 함께 둡니다. 숫자 칸에는 저자 보고라는 표시와 조건을 반드시 붙입니다.</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>항목</th><th>적을 내용</th><th>예: TauLang v3</th></tr></thead>
+          <tbody>
+            <tr><td>층</td><td>L1–L4 중 결정 변수가 있는 층</td><td>L2 + L3</td></tr>
+            <tr><td>결정 변수</td><td>무엇을 바꾸고 무엇을 상수로 두는가</td><td>텐서 버퍼의 base slice와 발행 cycle. 기능 slice는 규칙 기반 배치로 고정하고, 메모리 접근의 slice는 버퍼 배치에서 정해짐. latency(d_func, d_skew)는 상수</td></tr>
+            <tr><td>기계·의미 모델</td><td>EQ/LEQ, interlock, latency 고정 여부, 자원 모델 해상도</td><td>고정 latency, stream rendezvous 등식, 저장 의존은 부등식, 하드웨어 위반 감지 없음</td></tr>
+            <tr><td>보장</td><td>최적(어느 모델, 어느 예산), 검증(무엇을 증명), 타입 안전, 없음</td><td>시간 제약 만족. 최적성은 CP-SAT 예산과 상태에 따름</td></tr>
+            <tr><td>평가 대상</td><td>simulator / RTL / 실리콘, 기준선</td><td>자체 simulator, 작은 사례 RTL 대조, space-first 기준선</td></tr>
+            <tr><td>숫자</td><td>저자 보고, 조건</td><td>기하평균 1.40배(10 kernel × 3 크기), 저자 보고</td></tr>
+            <tr><td>구현 공개</td><td>저장소, 확인 날짜</td><td>논문에 링크 없음(2026-11-11)</td></tr>
+            <tr><td>교재 연결</td><td>장과 toy 명령</td><td>2·8·10장, <code>modulo --shared-memory</code></td></tr>
+            <tr><td>깨지는 전제</td><td>우리 기계로 옮길 때 성립하지 않는 가정</td><td>DMA처럼 latency가 변하는 엔진이 있으면 등식이 성립하지 않음</td></tr>
+            <tr><td>재현 여부</td><td>직접 돌렸는가, 무엇으로</td><td>미재현</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>가속기 VLIW 컴파일러 팀을 위한 열린 질문</h3>
+      <ol>
+        <li><strong>스케줄·버퍼·bank의 공동 최적화.</strong> 8장의 타일 pipeline에서 버퍼 수 B, 버퍼의 bank 배정, 코어 안 발행 cycle은 서로를 제약합니다. Unison이 레지스터와 스케줄을 묶었듯이 이 셋을 한 모델로 묶으면 무엇을 목적함수로 둬야 합니까(makespan, II_tile, SRAM 사용량)? TauLang이 이득을 “스케줄러 1.13배 × 공동 배치 1.24배”로 나눈 방식처럼, 공동 탐색의 값어치를 따로 재는 실험을 어떻게 설계합니까?</li>
+        <li><strong>정적 블록 + flag IR의 의미론.</strong> 블록 시작 T_B만 동적이고 내부는 <code>T_B + δ(op)</code>인 단위를 IR에서 어떻게 정의합니까? Piezo의 refinement 관계를 빌려 “정적 블록이 flag 버전의 refinement”임을 검사기로 확인할 수 있습니까? 블록 사이 modulo 스케줄과는 어떻게 합성됩니까?</li>
+        <li><strong>EQ 모델 기계를 위한 검증된 schedule checker.</strong> CompCert KVX는 interlock 기계를 다룹니다. 노출 파이프라인에서는 latency, 같은 cycle 쓰기·읽기 순서, multi-cycle NOP, 값 수명(11장의 <code>validate_timeline</code> 허점)이 의미론에 들어가야 합니다. 값 의미 동등성과 timing 계약을 한 번에 검사하는 translation validator의 최소 의미론은 무엇입니까?</li>
+        <li><strong>압축 encoding을 스케줄 목적함수로.</strong> NOP 압축, wait-N, mask header, template(2장)은 IMEM 크기를 바꿉니다. 12장에서 본 tpc_llvm에서는 압축이 이미 만든 bundle을 입력으로 받는 별도 pass입니다(<code>TPCInstrCompress.cpp</code>). 스케줄러가 encoding 비용을 알면 II와 코드 크기 사이에서 다른 선택을 합니까? Peano의 trip count 하한이 stage 수와 prologue 크기를 맞바꾸는 것과 같은 축입니다.</li>
+        <li><strong>기계 모델의 해상도와 출처.</strong> 단계별 점유(구조 충돌 모델)와 offset 예약표 중 무엇이 필요한지 어떻게 판정합니까? Isaria와 Hydride가 ISA 명세에서 rewrite 규칙을 만들듯이, 스케줄용 기계 모델을 ISA 명세나 RTL에서 생성하고 RTL과 차분 시험(TauLang의 RTL 대조처럼)으로 확인할 수 있습니까?</li>
+        <li><strong>설명 가능한 실패.</strong> TI 보고서는 하한과 ii별 실패 이유를, TauLang은 어긴 시간 지정과 rendezvous를 보고합니다. 가속기 kernel 작성자에게 “왜 II가 MII보다 큰가”를 보여 줄 최소 정보는 무엇입니까? solver가 infeasible을 낼 때 그 핵심 원인(unsat core)을 사람이 읽을 수 있는 형태로 줄이는 방법은 무엇입니까?</li>
+      </ol>
+
+      <p>처음의 문장 “Exo의 schedule로 II=1을 얻었다”로 돌아가 봅시다. 이 문장은 L1의 결정이 L3의 숫자를 만들었다고 주장합니다. L1 도구가 정하는 것은 vector 폭, 타일 크기, 버퍼 수까지이고, II=1은 그 뒤 백엔드가 배치·bank·latency를 보고 정한 결과입니다. 층을 붙여 다시 쓰면 “Exo로 바꾼 코드를 백엔드가 II=1로 스케줄했다”가 됩니다. 노트 양식의 첫 칸(층)을 채우는 일이 바로 이 다시 쓰기입니다.</p>
+
+
+      <h2 id="check">확인 문제와 실습</h2>
+      <details class="predict">
+        <summary>1. 다음 결정을 L1–L4로 나누세요. (a) 타일 크기를 64로 바꾸고 double buffering을 넣는다. (b) weight를 행렬 유닛의 plane 0에 둔다. (c) load를 cycle 3의 LD slot에 둔다. (d) 곱셈기가 3 cycle마다 새 입력을 받도록 회로를 설계한다.</summary>
+        <p>(a) L1, (b) L2, (c) L3, (d) L4. 고정 ISA 컴파일러에게 (d)는 결정이 아니라 기계 모델의 사실(occupancy 3)이며, toy의 <code>--mul-interval 3</code>에 해당합니다. 같은 사실이 회로 설계자에게는 결정 변수이고 컴파일러에게는 입력이라는 점이 L4 연구를 읽을 때의 주의점입니다.</p>
+      </details>
+      <details class="predict">
+        <summary>2. “TauLang이 Groq 컴파일러보다 1.4배 빠르다”는 문장의 문제를 모두 찾으세요.</summary>
+        <p>기준선이 다릅니다. 1.40배는 같은 TauLang 안의 space-first 흐름 대비입니다. 측정 장소가 다릅니다. 저자들의 TSP 유사 simulator이며 실리콘이 아닙니다. 지표는 kernel latency의 기하평균이고 30개 사례의 범위는 1.04–2.22배입니다 <span class="ev ev-paper">논문</span>. preprint이고 코드 링크가 없어 재현하지 못했습니다. 바른 문장은 “저자들의 simulator에서 공동 탐색이 space-first보다 기하평균 1.40배 짧은 latency를 냈다고 보고했다”입니다.</p>
+      </details>
+      <details class="predict">
+        <summary>3. Unison의 “최적”과 toy <code>compile examples/greedy-trap.json --algorithm exact</code>의 <code>optimal</code>은 같은 주장입니까?</summary>
+        <p>구조는 같습니다. 둘 다 자기 모델 안에서 더 나은 해가 없음을 탐색으로 확인했다는 뜻입니다. toy는 makespan 7에 lower=7, upper=7, nodes=31을 냅니다 <span class="ev ev-toy">toy</span>. 범위는 다릅니다. Unison은 레지스터 할당까지 포함한 모델, 자기 비용 함수, 시간 제한 안에서 풀린 함수에만 그 말을 씁니다 <span class="ev ev-paper">논문</span>. 둘 다 실제 하드웨어에서 가장 빠르다는 주장은 아닙니다. <code>--budget 0</code>이면 toy는 <code>budget_exhausted</code>, lower=6, upper=8을 내고 최적이라고 말하지 않습니다 <span class="ev ev-toy">toy</span>.</p>
+      </details>
+      <details class="predict">
+        <summary>4. toy의 add(latency 1, ADD 점유 1)를 Filament 문법으로 적으세요. Filament 논문의 Add처럼 출력이 입력과 같은 구간 [T, T+1)인 조합 회로는 toy 기계로 표현할 수 있습니까?</summary>
+        <p><code>comp ToyAdd&lt;T: 1&gt;(@[T, T+1] a: 32, @[T, T+1] b: 32) -&gt; (@[T+1, T+2] out: 32);</code> <span class="ev ev-interp">해석</span>. 조합 회로의 출력은 latency 0에 해당하는데, toy의 <code>Machine</code>은 latency가 1 이상이어야 한다고 검사합니다(<code>model.py</code>) <span class="ev ev-src">소스</span>. toy 계약은 “commit 후 같은 cycle에 읽기”까지만 허용하고 같은 packet 안 전달은 없습니다. 조합 연결은 12장 Hexagon의 <code>.new</code>처럼 같은 cycle 전달을 허용하는 계약에 가깝습니다.</p>
+      </details>
+      <details class="predict">
+        <summary>5. Isaria와 Hydride는 “ISA 명세에서 컴파일러 부품을 만든다”는 점이 같습니다. 각각 무엇을 만들고, 그 결과가 12장의 일곱 칸 중 어디에 들어갑니까?</summary>
+        <p>Isaria는 ISA interpreter 명세에서 vector화 rewrite 규칙과 그 적용 단계를 만들고, Hydride는 공급사 pseudocode에서 형식 의미, AutoLLVM IR, 합성 기반 코드 생성기를 만듭니다 <span class="ev ev-paper">논문</span>. 둘 다 명령 선택, 즉 12장 ②보다 앞의 단계에 들어갑니다. ①의 latency·예약표나 ③④의 발행 결정은 만들지 않습니다. 같은 명세에서 기계 모델까지 만들 수 있느냐가 열린 질문 5입니다.</p>
+      </details>
+
+      <div class="callout try"><span class="label">toy에서 해 보기</span>
+        <p><code>python3 -m vliw_lab modulo</code>와 <code>modulo --shared-memory</code>를 나란히 실행해 L2 결정이 L3 숫자(II, s(S), stage 수)를 바꾸는 것을 확인하세요. <code>accelerator --mode static --jitter</code>와 <code>accelerator --mode tokens --jitter --seed 7</code>을 실행해 Piezo의 정적·동적 관계를 9장의 용어로 적어 보세요. <code>axpy --registers 8</code>은 Unison이 풀려는 phase ordering 문제의 가장 작은 예입니다. <a href="14-lab.html#capstone-d">14장 capstone D</a>(정적 블록 + flag 모델)가 열린 질문 2의 출발점입니다.</p></div>
+
+      <h2 id="refs">참고 자료</h2>
+      <ol class="refs">
+        <li>J. Ragan-Kelley, C. Barnes, A. Adams, S. Paris, F. Durand, S. Amarasinghe, “Halide: A Language and Compiler for Optimizing Parallelism, Locality, and Recomputation in Image Processing Pipelines,” PLDI 2013, <a href="https://doi.org/10.1145/2491956.2462176">doi:10.1145/2491956.2462176</a>.</li>
+        <li>Y. Ikarashi, G. L. Bernstein, A. Reinking, H. Genc, J. Ragan-Kelley, “Exocompilation for Productive Programming of Hardware Accelerators,” PLDI 2022, <a href="https://doi.org/10.1145/3519939.3523446">doi:10.1145/3519939.3523446</a>. <a href="https://exo-lang.dev">exo-lang.dev</a>.</li>
+        <li>Y. Ikarashi, K. Qian, S. Droubi, A. Reinking, G. L. Bernstein, J. Ragan-Kelley, “Exo 2: Growing a Scheduling Language,” ASPLOS 2025, <a href="https://doi.org/10.1145/3669940.3707218">doi:10.1145/3669940.3707218</a>, <a href="https://arxiv.org/abs/2411.07211">arXiv:2411.07211</a>, <a href="https://dspace.mit.edu/entities/publication/a69989d9-d724-44a9-828b-5a0d0191ca8f">MIT DSpace</a>.</li>
+        <li>A. VanHattum, R. Nigam, V. T. Lee, J. Bornholt, A. Sampson, “Vectorization for Digital Signal Processors via Equality Saturation,” ASPLOS 2021, <a href="https://doi.org/10.1145/3445814.3446707">doi:10.1145/3445814.3446707</a>.</li>
+        <li>S. Thomas, J. Bornholt, “Automatic Generation of Vectorizing Compilers for Customizable Digital Signal Processors” (Isaria), ASPLOS 2024, <a href="https://doi.org/10.1145/3617232.3624873">doi:10.1145/3617232.3624873</a>.</li>
+        <li>A. Kothari et al., “Hydride: A Retargetable and Extensible Synthesis-based Compiler for Modern Hardware Architectures,” ASPLOS 2024, <a href="https://doi.org/10.1145/3620665.3640385">doi:10.1145/3620665.3640385</a>.</li>
+        <li>R. Castañeda Lozano, M. Carlsson, G. Hjort Blindell, C. Schulte, “Combinatorial Register Allocation and Instruction Scheduling,” ACM TOPLAS 41(3), 2019, <a href="https://doi.org/10.1145/3332373">doi:10.1145/3332373</a>, <a href="https://arxiv.org/abs/1804.02452">arXiv:1804.02452</a>.</li>
+        <li>X. Yang et al., “TauLang: A Language and Compiler for Space-Time Programming on Statically Scheduled Accelerators,” <a href="https://arxiv.org/abs/2611.06079">arXiv:2611.06079</a> (v1 2026-11-04, v3 2026-11-09), preprint.</li>
+        <li>P. Hao, S. Zhang, X. Zhou, Y. Man, D. Liu, “Fine-Grained Structural Conflict Modeling for Compile-Time Instruction Scheduling on VLIW ASIPs,” Electronics 15(16):3522, 2026, <a href="https://doi.org/10.3390/electronics15163522">doi:10.3390/electronics15163522</a>.</li>
+        <li>C. Six, S. Boulmé, D. Monniaux, “Certified and Efficient Instruction Scheduling: Application to Interlocked VLIW Processors,” OOPSLA 2020 (PACMPL 4), <a href="https://doi.org/10.1145/3428197">doi:10.1145/3428197</a>.</li>
+        <li>C. Six, L. Gourdin, S. Boulmé, D. Monniaux, J. Fasse, N. Nardino, “Formally Verified Superblock Scheduling,” CPP 2022, <a href="https://doi.org/10.1145/3497775.3503679">doi:10.1145/3497775.3503679</a>, <a href="https://popl22.sigplan.org/details/CPP-2022-papers/13/Formally-Verified-Superblock-Scheduling">발표 페이지</a>.</li>
+        <li>R. Nigam et al., “Predictable Accelerator Design with Time-Sensitive Affine Types,” PLDI 2020, <a href="https://doi.org/10.1145/3385412.3385974">doi:10.1145/3385412.3385974</a>. <a href="https://capra.cs.cornell.edu/dahlia/page/about/">Dahlia 소개</a>.</li>
+        <li>R. Nigam, S. Thomas, Z. Li, A. Sampson, “A Compiler Infrastructure for Accelerator Generators,” ASPLOS 2021, <a href="https://doi.org/10.1145/3445814.3446712">doi:10.1145/3445814.3446712</a>. <a href="https://calyxir.org">calyxir.org</a>.</li>
+        <li>R. Nigam, P. H. Azevedo de Amorim, A. Sampson, “Modular Hardware Design with Timeline Types,” PLDI 2023 (PACMPL 7), <a href="https://doi.org/10.1145/3591234">doi:10.1145/3591234</a>, <a href="https://arxiv.org/abs/2304.10646">arXiv:2304.10646</a>.</li>
+        <li>C. Kim, P. Li, A. Mohan, A. Butt, A. Sampson, R. Nigam, “Unifying Static and Dynamic Intermediate Languages for Accelerator Generators” (Piezo), OOPSLA 2024 (PACMPL 8, OOPSLA2), <a href="https://doi.org/10.1145/3689790">doi:10.1145/3689790</a>, <a href="https://arxiv.org/abs/2312.16300">arXiv:2312.16300</a>.</li>
+      </ol>
+    </article>
+  </main>
+</div>
+<script src="assets/refs.js"></script>
+<script src="assets/cite-index.js"></script>
+<script src="assets/course.js"></script>
+<script src="assets/engine-core.js"></script>
+<script src="assets/engine-accel.js"></script>
+<script src="assets/w-core.js"></script>
+<script src="assets/w-accel.js"></script>
+</body>
+</html>

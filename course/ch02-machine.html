@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2장. 기계 모델: 지연·점유·예약표 · VLIW 컴파일러</title>
+<link rel="stylesheet" href="assets/course.css">
+<link rel="stylesheet" href="assets/w-core.css">
+<link rel="stylesheet" href="assets/w-accel.css">
+<meta name="book-source-commit" content="76933671f1b8ea76f4538c73a38dd5d4045189b3"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
+<body>
+<div class="layout">
+  <aside class="sidebar" aria-label="목차"></aside>
+  <button class="menu-btn" type="button" aria-label="목차 열기">☰ 목차</button>
+  <main>
+    <article class="content book">
+      <div class="chapter-no">제1부 · 기계</div>
+      <h1 data-passage="chapter-start" id="chapter-start">2장. 기계 모델: 지연·점유·예약표</h1>
+
+      <p id="passage-chapter-start--2d8b662d000aa5ec" data-passage="chapter-start">1장의 곱셈기에 곱셈 하나를 cycle 0에 넣으면 결과는 cycle 3에 나온다. 하지만 그 결과를 기다리는 동안에도 cycle 1에 다음 곱셈을 넣을 수 있다.</p>
+      <p id="passage-chapter-start--782ae08bb99b3986" data-passage="chapter-start">결과를 읽기까지 기다리는 시간과 다음 연산을 시작하기까지 기다리는 시간은 다르다. 둘을 혼동하면 준비되지 않은 값을 읽거나, 비어 있는 유닛을 불필요하게 놀리게 된다.</p>
+      <p id="passage-chapter-start--1f13d5c6d567d0c2" data-passage="chapter-start">두 시간만 따져서는 모든 충돌을 피하지 못한다. 서로 다른 유닛에서 계산하고 서로의 결과를 읽지 않는 두 연산도, 결과를 쓰는 포트나 메모리 bank를 공유하면서 같은 cycle에 그 용량을 넘겨 쓰면 부딪힌다.</p>
+
+      <div class="crux"><span class="label">핵심 질문</span>
+        <p id="passage-chapter-start--2dc58da2c86514c6" data-passage="chapter-start">컴파일러가 시간표를 만들려면 기계에 관해 무엇을 알아야 하고, 그것을 어떻게 적는가?</p>
+      </div>
+
+
+      <h2 data-passage="latency" id="latency"><span class="sec">2.1</span>지연: 결과를 언제 읽을 수 있는가</h2>
+      <p id="passage-latency--3f0b9ebe6d65d4eb" data-passage="latency">곱셈 결과를 더하는 연산은 그 값이 준비될 때까지 기다린다. 예제 기계에서 곱셈을 cycle 0에 시작하면 덧셈은 cycle 3부터 그 값을 읽을 수 있다.</p>
+<pre id="passage-latency--0af3d330041a6249" data-passage="latency"><code>r1 = mul r2, r3
+
+cycle 0: 발행 — r2, r3 읽기
+cycle 1–2: 곱셈 실행 중
+cycle 3: 기록 — r1에 결과 쓰기</code></pre>
+      <p id="passage-latency--794dfc4cb341ae3e" data-passage="latency">r2와 r3은 값을 읽는 <strong>소스 레지스터(source register, src)</strong>다. r1은 결과를 쓰는 <strong>타깃 레지스터(destination register, dst)</strong>다.</p>
+      <p id="passage-latency--090b8fe6c276b0f8" data-passage="latency"><strong>발행(issue)</strong>과 <strong>기록(writeback)</strong>은 각각 연산이 실행을 시작하는 사건과 계산한 결과를 타깃에 쓰는 사건이다. <strong>지연(latency)</strong>은 발행부터 결과를 읽을 수 있다고 보장되는 때까지의 시간이다. 이 예에서는 발행이 cycle 0, 기록이 cycle 3, 지연이 3 cycle이다.</p>
+      <div id="passage-latency--17733f627249fb03" data-passage="latency" class="def"><span class="head">정의 2.1 (발행, issue)</span>
+        <p id="passage-latency--8826829ee18359b5" data-passage="latency">연산 v가 실행 유닛에 들어가 실행을 시작하는 cycle을 v의 발행 cycle이라 하고 σ(v)로 쓴다.</p>
+      </div>
+      <div id="passage-latency--2ed1ca64dd2fe496" data-passage="latency" class="def"><span class="head">정의 2.2 (지연, latency)</span>
+        <p id="passage-latency--3dff14c2b8f39ca7" data-passage="latency">연산 v를 cycle σ(v)에 발행했을 때, v의 결과를 다른 연산이 읽을 수 있다고 하드웨어가 <em>보장하는</em> 가장 이른 cycle을 v의 완료 시각이라 한다. 완료 시각에서 σ(v)를 뺀 수를 v의 지연 ℓ(v)라 한다. 곧 완료 시각은 σ(v) + ℓ(v)다.</p>
+      </div>
+      <p id="passage-latency--abe9d9c55fc6b2c3" data-passage="latency">시각은 음이 아닌 정수 cycle, ℕ₀ = {0, 1, 2, …}로 나타낸다. 발행 이후 지난 cycle 수를 <strong>상대 cycle(offset)</strong>이라 한다.</p>
+      <p id="passage-latency--ffb3e05bf6395e6c" data-passage="latency">예제 기계의 store에는 타깃 레지스터가 없다. 그래서 쓰기가 메모리에 반영되어 뒤의 load가 그 값을 읽을 수 있는 cycle을 store의 완료 시각으로 본다. 실제 기계에서는 계산이 끝나는 시점, 타깃에 기록하는 시점, 소비 연산이 값을 전달받는 시점이 서로 다를 수 있다.</p>
+      <div id="passage-latency--41162e8d2ee84105" data-passage="latency" class="def"><span class="head">정의 2.3 (같은 cycle의 쓰기와 읽기)</span>
+        <p id="passage-latency--e0da35df235609e3" data-passage="latency">예제 기계에서는 cycle t의 결과 기록을 적용한 뒤, 같은 cycle에 발행되는 연산이 피연산자를 읽는다.</p>
+      </div>
+      <p id="passage-latency--d99fc9517e0bd05b" data-passage="latency">이 규칙 덕분에 cycle 3에 기록하는 결과를 같은 cycle의 덧셈이 읽는다. 실제 회로에서는 결과를 레지스터에 넣기 전에 소비 연산으로 넘기는 <strong>우회 전달(bypass)</strong>로 같은 효과를 낼 수 있다.</p>
+      <div id="passage-latency--ec57aac3cedaec6c" data-passage="latency" class="example"><span class="head">예제 2.1 (사슬의 시각)</span>
+        <p id="passage-latency--36821dbaf61709a4" data-passage="latency">예제 기계에서 ℓ(L) = 2, ℓ(M) = 3, ℓ(A) = 1, ℓ(S) = 1이다. σ(L<sub>0</sub>) = 0이면 L<sub>0</sub>는 cycle 2에 완료되고, 정의 2.3에 따라 M<sub>0</sub>는 cycle 2에 발행할 수 있다. 같은 식으로 σ(A<sub>0</sub>) ≥ 2 + 3 = 5, σ(S<sub>0</sub>) ≥ 5 + 1 = 6이다.</p>
+      </div>
+      <details data-passage="latency" class="impl" id="read-first"><summary>곁가지: 읽기가 먼저인 기계에서는</summary>
+      <p id="passage-latency--3ec4948f9fbad575" data-passage="latency">먼저 읽고 나중에 기록하며 우회 전달이 없다면, cycle t에 기록한 값은 cycle t + 1부터 읽힌다. 각 연산의 발행에서 기록까지의 간격은 그대로이고, 그 결과를 읽는 후속 연산의 최소 발행 간격만 1씩 늘어난다.</p>
+      <p id="passage-latency--ea525ddba1ebe01e" data-passage="latency">첫 반복의 L·M·A·S 발행 시각은 0·2·5·6에서 0·3·7·9로 바뀐다. store는 마지막 발행 1 cycle 뒤인 10에 끝난다. 같은 방식으로 여덟 반복을 겹치면 14에서 17 cycle로 늘어난다.</p>
+      </details>
+
+
+
+      <h2 data-passage="occupancy" id="occupancy"><span class="sec">2.2</span>점유: 자원을 언제 다시 쓸 수 있는가</h2>
+      <p id="passage-occupancy--d23a885ff2f806e3" data-passage="occupancy">지연이 3 cycle인 곱셈기 두 종류에 각각 입력이 준비된 곱셈 세 개를 넣는다. 매 cycle 새 곱셈을 받는 유닛은 0·1·2에 발행해 cycle 5에 끝난다. 유닛 전체를 세 cycle씩 붙잡는 곱셈기는 0·3·6에 발행해 cycle 9에 끝난다.</p>
+      <div id="passage-occupancy--590297952c1f0610" data-passage="occupancy" class="def"><span class="head">정의 2.4 (자원과 점유, occupancy)</span>
+        <p id="passage-occupancy--6b1cc2b035198461" data-passage="occupancy"><strong>자원(resource)</strong>은 한 cycle에 정해진 양까지만 쓸 수 있는 하드웨어 요소다. 자원들의 집합을 R로, 자원 r을 한 cycle에 쓸 수 있는 양을 <strong>용량(capacity)</strong> c(r)로 쓴다.</p>
+        <p id="passage-occupancy--6df485d1e67d77ee" data-passage="occupancy"><strong>점유(occupancy)</strong>는 연산이 해당 자원을 쓰는 상대 cycle의 집합이다. 점유 길이는 자원을 쓰는 cycle의 수다. ‘MUL 점유 3’은 발행 cycle부터 연속한 세 cycle 동안 곱셈기를 다른 연산에 내줄 수 없다는 뜻이다.</p>
+      </div>
+      <p id="passage-occupancy--a39c18b2251154c8" data-passage="occupancy">그림 2.1 위쪽의 <strong>파이프라인 유닛(pipelined unit)</strong>은 곱셈을 세 단계로 나누어 처리한다. M0가 둘째 단계로 넘어가는 cycle 1에 첫 단계가 비므로 M1이 들어간다(그림 아래 ‘단계별로 본 곱셈 파이프라인’). 곱셈끼리의 발행 간격만 따진다면 발행 cycle에 첫 단계 한 cycle만 예약하면 된다. 다른 연산과 공유하는 단계나 포트가 있다면 그 점유도 따로 적어 검사한다.</p>
+      <figure class="diagram">
+        <svg viewBox="0 0 640 230" role="img" aria-label="점유 1인 곱셈기와 점유 3인 곱셈기에서 곱셈 세 개의 시작과 완료 비교">
+          <g font-size="12" class="mono">
+            <text x="110" y="22" text-anchor="middle" class="muted">0</text><text x="160" y="22" text-anchor="middle" class="muted">1</text>
+            <text x="210" y="22" text-anchor="middle" class="muted">2</text><text x="260" y="22" text-anchor="middle" class="muted">3</text>
+            <text x="310" y="22" text-anchor="middle" class="muted">4</text><text x="360" y="22" text-anchor="middle" class="muted">5</text>
+            <text x="410" y="22" text-anchor="middle" class="muted">6</text><text x="460" y="22" text-anchor="middle" class="muted">7</text>
+            <text x="510" y="22" text-anchor="middle" class="muted">8</text><text x="560" y="22" text-anchor="middle" class="muted">9</text>
+          </g>
+          <g class="grid"><line x1="110" y1="28" x2="110" y2="200"/><line x1="160" y1="28" x2="160" y2="200"/><line x1="210" y1="28" x2="210" y2="200"/><line x1="260" y1="28" x2="260" y2="200"/><line x1="310" y1="28" x2="310" y2="200"/><line x1="360" y1="28" x2="360" y2="200"/><line x1="410" y1="28" x2="410" y2="200"/><line x1="460" y1="28" x2="460" y2="200"/><line x1="510" y1="28" x2="510" y2="200"/><line x1="560" y1="28" x2="560" y2="200"/></g>
+          <text x="8" y="50" font-size="13" font-weight="700">점유 1</text>
+          <rect x="110" y="36" width="150" height="20" rx="4" fill="var(--c-mul)" opacity=".45"/><rect x="110" y="36" width="50" height="20" rx="4" fill="var(--c-mul)"/>
+          <text x="185" y="51" text-anchor="middle" font-size="12" font-weight="700">M0</text>
+          <rect x="160" y="60" width="150" height="20" rx="4" fill="var(--c-mul)" opacity=".45"/><rect x="160" y="60" width="50" height="20" rx="4" fill="var(--c-mul)"/>
+          <text x="235" y="75" text-anchor="middle" font-size="12" font-weight="700">M1</text>
+          <rect x="210" y="84" width="150" height="20" rx="4" fill="var(--c-mul)" opacity=".45"/><rect x="210" y="84" width="50" height="20" rx="4" fill="var(--c-mul)"/>
+          <text x="285" y="99" text-anchor="middle" font-size="12" font-weight="700">M2</text>
+          <text x="368" y="99" font-size="12" class="muted">완료 5</text>
+          <text x="8" y="140" font-size="13" font-weight="700">점유 3</text>
+          <rect x="110" y="126" width="150" height="20" rx="4" fill="var(--c-mul)"/>
+          <text x="185" y="141" text-anchor="middle" font-size="12" font-weight="700">M0</text>
+          <rect x="260" y="150" width="150" height="20" rx="4" fill="var(--c-mul)"/>
+          <text x="335" y="165" text-anchor="middle" font-size="12" font-weight="700">M1</text>
+          <rect x="410" y="174" width="150" height="20" rx="4" fill="var(--c-mul)"/>
+          <text x="485" y="189" text-anchor="middle" font-size="12" font-weight="700">M2</text>
+          <text x="568" y="189" font-size="12" class="muted">완료 9</text>
+          <rect x="110" y="210" width="22" height="12" rx="2" fill="var(--c-mul)"/><text x="138" y="220" font-size="12" class="muted">발행 자원 점유</text>
+          <rect x="250" y="210" width="22" height="12" rx="2" fill="var(--c-mul)" opacity=".45"/><text x="278" y="220" font-size="12" class="muted">실행 중 새 발행 가능</text>
+        </svg>
+        <figcaption id="passage-occupancy--26c032c4734c6297" data-passage="occupancy">그림 2.1 입력이 준비된 곱셈 세 개. 진한 구간에는 새 곱셈을 받을 수 없다. 옅은 구간에는 앞선 곱셈과 새 곱셈의 실행을 겹칠 수 있다.</figcaption>
+      </figure>
+      <details class="impl"><summary>단계별로 본 곱셈 파이프라인</summary>
+        <div class="tbl-wrap"><table>
+          <thead><tr><th scope="col">cycle</th><th scope="col">첫 단계</th><th scope="col">둘째 단계</th><th scope="col">셋째 단계</th><th scope="col">기록</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">0</th><td data-passage="occupancy">M0</td><td data-passage="occupancy">—</td><td data-passage="occupancy">—</td><td data-passage="occupancy">—</td></tr>
+            <tr><th scope="row">1</th><td data-passage="occupancy">M1</td><td data-passage="occupancy">M0</td><td data-passage="occupancy">—</td><td data-passage="occupancy">—</td></tr>
+            <tr><th scope="row">2</th><td data-passage="occupancy">M2</td><td data-passage="occupancy">M1</td><td data-passage="occupancy">M0</td><td data-passage="occupancy">—</td></tr>
+            <tr><th scope="row">3</th><td data-passage="occupancy">—</td><td data-passage="occupancy">M2</td><td data-passage="occupancy">M1</td><td data-passage="occupancy">M0</td></tr>
+            <tr><th scope="row">4</th><td data-passage="occupancy">—</td><td data-passage="occupancy">—</td><td data-passage="occupancy">M2</td><td data-passage="occupancy">M1</td></tr>
+            <tr><th scope="row">5</th><td data-passage="occupancy">—</td><td data-passage="occupancy">—</td><td data-passage="occupancy">—</td><td data-passage="occupancy">M2</td></tr>
+          </tbody>
+        </table></div>
+        <p id="passage-occupancy--93217a42aa69b89a" data-passage="occupancy">M0는 발행 offset 0, 1, 2에 각각 다른 단계를 쓴다. 곱셈기의 발행 간격은 1이고, 루프의 시작 간격은 의존과 다른 자원에도 달려 있다(<a href="ch06-modulo.html">6장</a>).</p>
+      </details>
+      <p id="passage-occupancy--996c43a1f85569d7" data-passage="occupancy">여덟 반복에서는 곱셈의 지연만 2 cycle 늘리면 덧셈과 store가 각각 2 cycle 늦어져 16 cycle이 된다. 점유를 3으로 늘리면 곱셈을 하나 발행할 때마다 다음 곱셈까지 3 cycle을 기다려야 하므로 28 cycle이 된다.</p>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 2.1 곱셈기의 지연과 점유에 따른 완료 시간</caption>
+        <thead><tr><th>곱셈기</th><th class="num">지연</th><th class="num">점유</th><th class="num">N = 8</th><th class="num">N = 100</th><th>식</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-occupancy--43382d3a30c97328" data-passage="occupancy">예제 기계</td><td data-passage="occupancy" class="num">3</td><td data-passage="occupancy" class="num">1</td><td id="passage-occupancy--8527a891e2241369" data-passage="occupancy" class="num">14</td><td id="passage-occupancy--482d9673cfee5de3" data-passage="occupancy" class="num">106</td><td id="passage-occupancy--02550acde824e2ad" data-passage="occupancy">N + 6</td></tr>
+          <tr><td id="passage-occupancy--a13ba95c9d474ea7" data-passage="occupancy">지연만 늘림</td><td id="passage-occupancy--ef2d127de37b942b" data-passage="occupancy" class="num">5</td><td data-passage="occupancy" class="num">1</td><td id="passage-occupancy--b17ef6d19c7a5b1e" data-passage="occupancy" class="num">16</td><td id="passage-occupancy--9537f32ec7599e1a" data-passage="occupancy" class="num">108</td><td id="passage-occupancy--2fdd3cf360ea3dff" data-passage="occupancy">N + 8</td></tr>
+          <tr><td id="passage-occupancy--545d0cc1391a0db6" data-passage="occupancy">점유만 늘림</td><td data-passage="occupancy" class="num">3</td><td data-passage="occupancy" class="num">3</td><td id="passage-occupancy--59e19706d51d39f6" data-passage="occupancy" class="num">28</td><td id="passage-occupancy--d874e4e4a5df2117" data-passage="occupancy" class="num">304</td><td id="passage-occupancy--7cdc28eca2ffcb57" data-passage="occupancy">3(N − 1) + 7</td></tr>
+        </tbody>
+      </table></div>
+      <div id="passage-occupancy--ed3d9283368b7c60" data-passage="occupancy" class="prop"><span class="head">성질 2.1 (점유가 만드는 하한)</span>
+        <p id="passage-occupancy--ad2867cc86dd14f4" data-passage="occupancy">예제 루프를 N ≥ 1번 반복할 때, MUL 유닛이 하나이고 곱셈이 발행 cycle부터 연속한 p cycle 동안 MUL을 점유하면(p ≥ 1), 완료 시간은 T ≥ p(N − 1) + 7이다.</p>
+        <p id="passage-occupancy--0b4d4550f8586b0c" data-passage="occupancy" class="proof">곱셈 N개는 같은 유닛을 발행부터 p cycle 동안 연속으로 쓰므로 어느 두 곱셈의 발행 cycle도 p보다 가깝지 않다. 어느 곱셈이든 자기 load를 기다리므로 가장 먼저 발행되는 곱셈도 cycle 2 이후에 발행된다. 따라서 가장 나중에 발행되는 곱셈은 2 + p(N − 1) 이후에 발행된다. 그 뒤로 곱셈 3, 덧셈 1, store 1이 이어지므로 T ≥ 2 + p(N − 1) + 3 + 1 + 1 = p(N − 1) + 7이다.</p>
+      </div>
+      <p id="passage-occupancy--c2ba7fa080efaa8a" data-passage="occupancy">지연을 늘리면 이 루프의 사슬이 한 번 길어지고, 점유를 늘리면 반복마다 발행 간격이 벌어진다. 표 2.1에서 지연을 2 늘린 비용은 N과 관계없이 2지만, 점유를 2 늘린 비용은 2(N − 1)이다. 반복 사이에 의존이 있는 루프에서는 지연도 처리량을 제한한다.</p>
+      <details class="impl"><summary>하한을 달성하는 범위</summary>
+        <p id="passage-occupancy--e2eb17e81b70bee2" data-passage="occupancy">p = 1이면 성질 1.1의 N + 6, p = 3이면 표 2.1의 3(N − 1) + 7이다. p ≤ 5이면 곱셈을 p cycle 간격으로 발행해 이 하한을 달성한다. p &gt; 5이면 마지막 곱셈의 점유가 store보다 늦게 끝나므로 완료 시간은 더 길다.</p>
+      </details>
+      <div id="passage-occupancy--192bc85b8ecf4deb" data-passage="occupancy" class="practice"><span class="head">연습 문제 2.1</span>
+        <p id="passage-occupancy--2c052d019fd68797" data-passage="occupancy">곱셈의 지연이 5이고 점유가 3이면 N = 8의 완료 시간은 얼마인가? 두 효과는 더해지는가, 곱해지는가?</p>
+      </div>
+
+
+      <details data-passage="occupancy" class="impl" id="latency-terminology"><summary>곁가지: 문서마다 다른 latency의 뜻</summary>
+        <p id="passage-occupancy--925b68b7fa8149cd" data-passage="occupancy">하드웨어 문서의 "latency"가 이 책의 지연과 같다는 보장은 없다. TI C6000 문서는 소스 피연산자를 읽기 시작한 cycle과 후속 연산이 결과를 읽을 수 있는 첫 cycle 사이에 끼는 cycle 수를 delay slot이라 부른다. 이는 이 책의 지연에서 1을 뺀 값이다. 같은 문서의 functional unit latency는 유닛이 다음 연산을 받기까지 붙잡히는 시간, 곧 점유에 해당한다. 예컨대 C67x의 32-bit 정수 곱셈 MPYI는 delay slot 8, functional unit latency 4로 적혀 있다<cite data-ref="ti-spru733" data-loc="표 3-8"></cite>. 이 책의 말로는 지연 9, 점유 4다.</p>
+      </details>
+
+      <h2 data-passage="reservation" id="reservation"><span class="sec">2.3</span>예약표</h2>
+      <p id="passage-reservation--10db941e1f34eab7" data-passage="reservation">곱셈을 cycle 2에, 덧셈을 cycle 4에 발행하면 두 결과가 cycle 5에 기록된다. 쓰기 포트가 하나면 두 기록이 충돌한다. 이런 충돌을 미리 찾으려면 연산마다 발행 몇 cycle 뒤에 어느 자원을 얼마나 쓰는지 알아야 한다. 이를 적은 표가 <strong>예약표(reservation table)</strong>다.</p>
+      <p data-passage="reservation" id="shared-writeback">이 절에서는 예제 기계에 공유 <strong>쓰기 포트(write port)</strong> 하나를 더한다(그림 2.2(a)). 서로 독립인 M과 A는 별도의 유닛에서 계산하고, 같은 포트에 레지스터 번호와 값을 보내 기록한다. 표와 그림에서는 이 포트를 WB(writeback)로 쓴다<cite data-ref="anu-register-file" data-loc="Exercise 5"></cite>.</p>
+      <figure class="diagram">
+        <svg viewBox="0 0 640 238" role="img" aria-label="MUL과 ADD가 서로 다른 유닛에서 계산한 뒤 하나의 WB 포트를 거쳐 레지스터 파일에 결과를 쓰는 구조">
+          <g class="box"><rect x="20" y="47" width="110" height="123" rx="8"/><rect x="190" y="30" width="155" height="60" rx="8"/><rect x="190" y="125" width="155" height="60" rx="8"/><rect x="415" y="75" width="90" height="70" rx="8"/><rect x="550" y="65" width="80" height="90" rx="8"/></g>
+          <g class="arrow" stroke-width="2"><path d="M130 80 H160 V60 H190 M130 140 H160 V155 H190 M345 60 H380 V95 H415 M345 155 H380 V125 H415 M505 110 H550"/></g>
+          <g text-anchor="middle" font-size="14"><text x="75" y="94">발행</text><text x="75" y="118">최대 4연산</text><text x="267" y="54">MUL</text><text x="267" y="77">결과: 발행 +3</text><text x="267" y="149">ADD</text><text x="267" y="172">결과: 발행 +1</text><text x="460" y="103">WB</text><text x="460" y="127">용량 1</text><text x="590" y="98">레지스터</text><text x="590" y="123">파일</text></g>
+          <text x="320" y="222" text-anchor="middle" font-size="13" class="muted">둘의 계산이 겹쳐도, 같은 cycle에 결과 둘을 기록할 수는 없다.</text>
+        </svg>
+        <figcaption id="passage-reservation--c47d69d21d96604b" data-passage="reservation">그림 2.2(a) 쓰기 포트 하나를 공유하는 기계. 연결선은 결과가 흐르는 경로다. MUL·ADD의 지연은 각각 3·1이고, 두 유닛의 발행 간격은 각각 1 cycle이다.</figcaption>
+      </figure>
+      <p data-passage="reservation" id="relative-reservations">M은 발행 cycle에 MUL을 쓰고 3 cycle 뒤에 WB를 쓴다. A는 발행 cycle에 ADD를 쓰고 1 cycle 뒤에 WB를 쓴다. 발행 폭도 용량이 4인 자원 <code>issue</code>로 모델링한다. 이 표의 열은 발행부터 센 offset이며, 1은 수요 하나, —는 수요 0이다.</p>
+      <div class="tbl-wrap"><table class="sched">
+        <caption>두 연산의 예약표 — 열은 각 연산의 발행 시점부터 센 offset이다.</caption>
+        <thead><tr><th>연산</th><th>자원</th><th>+0</th><th>+1</th><th>+2</th><th>+3</th></tr></thead>
+        <tbody>
+          <tr><th rowspan="3">M</th><td data-passage="reservation">발행 (issue)</td><td data-passage="reservation">1</td><td data-passage="reservation">—</td><td data-passage="reservation">—</td><td data-passage="reservation">—</td></tr>
+          <tr><td id="passage-reservation--c875a5750a558634" data-passage="reservation">MUL</td><td data-passage="reservation">1</td><td data-passage="reservation">—</td><td data-passage="reservation">—</td><td data-passage="reservation">—</td></tr>
+          <tr><td data-passage="reservation">WB</td><td data-passage="reservation">—</td><td data-passage="reservation">—</td><td data-passage="reservation">—</td><td data-passage="reservation">1</td></tr>
+          <tr><th rowspan="3">A</th><td data-passage="reservation">발행 (issue)</td><td data-passage="reservation">1</td><td data-passage="reservation">—</td><td data-passage="reservation">—</td><td data-passage="reservation">—</td></tr>
+          <tr><td id="passage-reservation--0ecba1370ba1753f" data-passage="reservation">ADD</td><td data-passage="reservation">1</td><td data-passage="reservation">—</td><td data-passage="reservation">—</td><td data-passage="reservation">—</td></tr>
+          <tr><td data-passage="reservation">WB</td><td data-passage="reservation">—</td><td data-passage="reservation">1</td><td data-passage="reservation">—</td><td data-passage="reservation">—</td></tr>
+        </tbody>
+      </table></div>
+      <p id="passage-reservation--b23921b749f8a00c" data-passage="reservation">MUL 행의 +1과 +2가 비어 있는 것은 곱셈의 계산이 끝났다는 뜻이 아니다. 이 행은 새 곱셈을 받을 수 있는지를 나타낸다. 파이프라인 내부의 각 단계를 따로 구별해야 하는 기계라면, 그 단계들도 별도의 자원으로 적는다.</p>
+      <p data-passage="reservation" id="overlap-reservations">M의 표를 cycle 2로, A의 표를 cycle 4로 옮겨 같은 cycle의 수요를 더한다.</p>
+      <div id="passage-reservation--122bdc6fd33f28e6" data-passage="reservation" class="math">M의 WB 사용: 발행 2 + offset 3 = cycle 5
+A의 WB 사용: 발행 4 + offset 1 = cycle 5
+cycle 5의 WB 수요: 1 + 1 = 2 &gt; 용량 1</div>
+      <p id="passage-reservation--e2b7d184d63c6124" data-passage="reservation">두 연산 사이에 데이터 의존은 없지만, WB의 용량이 1이므로 이 배치는 허용되지 않는다. A를 cycle 5에 발행하면 결과는 cycle 6에 기록되어 충돌을 피한다. 그림 2.2(b)는 두 예약표를 실제 발행 시각에 맞추어 겹친 것이다.</p>
+      <figure class="diagram">
+        <svg viewBox="0 0 640 250" role="img" aria-label="곱셈과 덧셈의 예약표, 그리고 곱셈을 cycle 2에 덧셈을 cycle 4에 발행했을 때 cycle 5에 쓰기 포트가 충돌하는 그림">
+          <text x="10" y="22" font-size="13" font-weight="700">MUL 연산의 예약표</text>
+          <g font-size="12" class="mono muted"><text x="130" y="44" text-anchor="middle">+0</text><text x="170" y="44" text-anchor="middle">+1</text><text x="210" y="44" text-anchor="middle">+2</text><text x="250" y="44" text-anchor="middle">+3</text></g>
+          <g font-size="12"><text x="10" y="66">issue</text><text x="10" y="90">MUL</text><text x="10" y="114">WB</text></g>
+          <rect x="112" y="52" width="36" height="20" fill="var(--c-mul)"/><rect x="112" y="76" width="36" height="20" fill="var(--c-mul)"/><rect x="232" y="100" width="36" height="20" fill="var(--c-mul)"/>
+          <g class="grid"><rect x="110" y="50" width="160" height="72" fill="none"/></g>
+          <text x="330" y="22" font-size="13" font-weight="700">ADD 연산의 예약표</text>
+          <g font-size="12" class="mono muted"><text x="450" y="44" text-anchor="middle">+0</text><text x="490" y="44" text-anchor="middle">+1</text></g>
+          <g font-size="12"><text x="330" y="66">issue</text><text x="330" y="90">ADD</text><text x="330" y="114">WB</text></g>
+          <rect x="432" y="52" width="36" height="20" fill="var(--c-add)"/><rect x="432" y="76" width="36" height="20" fill="var(--c-add)"/><rect x="472" y="100" width="36" height="20" fill="var(--c-add)"/>
+          <g class="grid"><rect x="430" y="50" width="80" height="72" fill="none"/></g>
+          <text x="10" y="156" font-size="13" font-weight="700">σ(M) = 2, σ(A) = 4 로 겹치면</text>
+          <g font-size="12" class="mono muted"><text x="130" y="178" text-anchor="middle">2</text><text x="170" y="178" text-anchor="middle">3</text><text x="210" y="178" text-anchor="middle">4</text><text x="250" y="178" text-anchor="middle">5</text></g>
+          <g font-size="12"><text x="10" y="200">issue</text><text x="10" y="224">WB</text></g>
+          <rect x="112" y="186" width="36" height="20" fill="var(--c-mul)"/><rect x="192" y="186" width="36" height="20" fill="var(--c-add)"/>
+          <rect x="232" y="210" width="18" height="20" fill="var(--c-mul)"/><rect x="250" y="210" width="18" height="20" fill="var(--c-add)"/>
+          <rect x="230" y="208" width="40" height="24" fill="none" stroke="var(--bad)" stroke-width="2.5"/>
+          <text x="282" y="225" font-size="12" font-weight="700" style="fill:var(--bad)">cycle 5에 WB를 둘이 씀 (용량 1)</text>
+        </svg>
+        <figcaption id="passage-reservation--872cf179e8e29f65" data-passage="reservation">그림 2.2(b) 위: 곱셈은 발행 3 cycle 뒤, 덧셈은 1 cycle 뒤에 쓰기 포트 WB를 쓴다. 아래: 두 연산은 다른 유닛을 쓰고 서로의 결과를 읽지도 않지만, 2 cycle 간격으로 발행하면 cycle 5에 WB에서 충돌한다.</figcaption>
+      </figure>
+      <div class="widget" data-reservation-demo></div>
+      <div id="passage-reservation--03df237ad3f66338" data-passage="reservation" class="practice"><span class="head">직접 확인: 발행 시각을 옮겨 보기</span>
+        <p id="passage-reservation--bb74b667a4db5aae" data-passage="reservation">초기값 M=2, A=4에서 cycle 5의 WB 수요가 2인지 확인하라. A만 5로 옮겨 두 기록이 cycle 5와 6으로 나뉘는지 보라. 이어 M=0, A=2에서도 충돌하는 이유를 계산하라. 이 실습은 독립인 두 연산의 <strong>WB 충돌만</strong> 검사한다.</p>
+      </div>
+
+      <p data-passage="reservation" id="reservation-notation">예약표의 각 칸을 ρ<sub>v</sub>(r, k)로 쓴다. v는 연산, r은 자원, k는 발행 시점부터 센 offset이다.</p>
+      <div id="passage-reservation--b55a06f8baeb1444" data-passage="reservation" class="def"><span class="head">정의 2.5 (예약표, reservation table)</span>
+        <p id="passage-reservation--c9830b721a27ab78" data-passage="reservation">연산 v의 예약표는 함수 ρ<sub>v</sub> : R × ℕ₀ → ℕ₀다. 값 ρ<sub>v</sub>(r, k)는 v가 발행 k cycle 뒤에 자원 r을 쓰는 양이다. 각 연산은 유한한 시간 안에 자원 사용을 마치므로 0이 아닌 칸은 유한 개다. 발행 전인 k &lt; 0에서는 ρ<sub>v</sub>(r, k) = 0으로 확장한다.</p>
+      </div>
+      <p id="passage-reservation--5ca6a3570bc6ca67" data-passage="reservation">발행 폭이 W이면 c(issue) = W이고, 모든 연산은 발행 cycle에 issue를 하나 쓴다. 곧 ρ<sub>v</sub>(issue, 0) = 1이다.</p>
+      <div id="passage-reservation--68e76e7f1a833a0b" data-passage="reservation" class="math">ρ_M(WB, 3) = 1   곱셈 M은 발행 3 cycle 뒤에 WB를 하나 쓴다.
+ρ_A(WB, 1) = 1   덧셈 A는 발행 1 cycle 뒤에 WB를 하나 쓴다.</div>
+      <p id="passage-reservation--fbcba3b3778f31e2" data-passage="reservation">실제 cycle t에서 v의 자원 사용량은 ρ<sub>v</sub>(r, t − σ(v))다. 정의 2.4의 점유는 ρ<sub>v</sub>(r, k) &gt; 0인 offset k들이다.</p>
+      <details class="impl"><summary>수학적 표현: 점유 집합</summary>
+        <div id="passage-reservation--28fbbb1506c031eb" data-passage="reservation" class="math">Occ<sub>v</sub>(r) = {k ∈ ℕ₀ : ρ<sub>v</sub>(r, k) &gt; 0}</div>
+        <p id="passage-reservation--18ada0115e45a7b5" data-passage="reservation">점유 집합이 {0, 2}이면 점유 길이는 2다. 용량 1인 그 자원만 따질 때 같은 연산을 0과 1에 발행하면 겹치지 않지만, 0과 2에 발행하면 자원 사용이 cycle 2에 겹친다. 점유 길이가 같아도 점유 위치에 따라 발행할 수 있는 간격이 달라진다.</p>
+      </details>
+      <p data-passage="reservation" id="forbidden-distances">예약표 두 개를 겹치면 피해야 하는 발행 간격도 구할 수 있다. M 다음 A를 2 cycle 뒤에 발행하면 언제나 WB가 겹친다. σ(M) + 3 = σ(A) + 1, 즉 σ(A) − σ(M) = 2이기 때문이다. 이런 간격을 <strong>금지 거리(forbidden latency)</strong>라 한다. 영어 이름의 latency는 정의 2.2의 지연이 아니라 두 발행 사이의 간격을 뜻하므로, 이 책은 거리라고 옮긴다. 예약표에서 금지 거리를 구하는 방법은 파이프라인 설계의 충돌 벡터(collision vector)와 연결된다<cite data-ref="kogge1981"></cite>.</p>
+      <div id="passage-reservation--36044346293b3d0b" data-passage="reservation" class="def"><span class="head">정의 2.6 (금지 거리, forbidden latency)</span>
+        <p id="passage-reservation--8bcd017e30ef0eb7" data-passage="reservation">연산 a를 발행하고 j cycle 뒤에 연산 b를 발행할 때(j ≥ 0), 어떤 자원 r과 offset k<sub>a</sub>, k<sub>b</sub>에 대해 ρ<sub>a</sub>(r, k<sub>a</sub>) &gt; 0, ρ<sub>b</sub>(r, k<sub>b</sub>) &gt; 0, k<sub>a</sub> = j + k<sub>b</sub>이고 두 사용량의 합이 c(r)를 넘으면, j를 a 다음 b의 금지 거리라고 한다.</p>
+      </div>
+      <p id="passage-reservation--03474068faf0d86a" data-passage="reservation">k<sub>a</sub> = j + k<sub>b</sub>는 두 연산이 같은 cycle에 자원을 쓴다는 조건이다. a를 cycle 0에 발행하면 a의 사용 시각은 k<sub>a</sub>, b의 사용 시각은 j + k<sub>b</sub>다.</p>
+      <details class="impl"><summary>수학적 표현: 금지 거리 집합</summary>
+        <p id="passage-reservation--8127805cf9e3d8ef" data-passage="reservation">a와 b가 각각 단독으로는 자원 용량을 넘지 않는다고 하자. a를 cycle 0, b를 cycle j에 발행하면 금지 거리 집합은 다음과 같다.</p>
+        <div id="passage-reservation--1c2fbfd592135617" data-passage="reservation" class="math">F<sub>a,b</sub> = {j ∈ ℕ₀ : 어떤 r ∈ R, t ∈ ℕ₀에 대해
+          ρ<sub>a</sub>(r, t) + ρ<sub>b</sub>(r, t − j) &gt; c(r)}</div>
+        <p id="passage-reservation--e698a8f067b0e239" data-passage="reservation">t는 두 예약표를 겹쳐 보는 cycle이고, t − j는 b의 발행 이후 지난 cycle 수다. 단독 사용이 용량을 넘지 않는다는 가정 아래에서는 합이 용량을 넘을 때 두 사용량이 모두 양수이므로 정의 2.6과 같다.</p>
+      </details>
+      <div id="passage-reservation--7d2802ce86411f3b" data-passage="reservation" class="example"><span class="head">예제 2.2 (그림 2.2의 금지 거리)</span>
+        <p id="passage-reservation--c65eb595dda506fe" data-passage="reservation">M 다음 A의 금지 거리는 3 − 1 = 2다. 순서를 바꾸면 A는 발행 1 cycle 뒤에 WB를 쓰고, 뒤따르는 M은 그보다 늦게 쓰므로 WB 충돌이 없다. issue 자원도 용량이 4라서 두 연산의 같은 cycle 발행을 허용한다. 그림 2.2의 기계에서 곱셈 둘의 금지 거리는 {0}뿐이다. 같은 cycle에 발행하면 MUL도 WB도 겹치기 때문이다. 표 2.1처럼 MUL 점유가 3이면 {0, 1, 2}가 된다.</p>
+      </div>
+      <p id="passage-reservation--b52223d9c969a30c" data-passage="reservation">금지 거리는 두 연산씩만 보므로 스케줄 전체의 충돌을 모두 찾지는 못한다. 용량이 2인 쓰기 자원에 같은 cycle로 기록을 예약한 연산이 셋 있다고 하자. 어느 두 연산을 골라도 그 cycle의 수요는 1 + 1 = 2라서, 어느 쌍의 발행 간격도 금지 거리가 아니다. 그러나 세 연산을 함께 놓으면 수요가 3이어서 충돌한다. 그래서 다음 절의 자원 검사는 한 cycle에 들어오는 수요를 모두 더한다.</p>
+      <div id="passage-reservation--2ab0c9e3ae0702e0" data-passage="reservation" class="practice"><span class="head">연습 문제 2.2</span>
+        <p id="passage-reservation--8b9f17b5b206030b" data-passage="reservation">load가 발행 2 cycle 뒤에 같은 WB 포트를 쓴다고 하자. 곱셈, 덧셈, load 세 연산 사이의 모든 양의 금지 거리를 구하라.</p>
+      </div>
+
+
+      <h2 data-passage="schedule" id="schedule"><span class="sec">2.4</span>스케줄과 합법성</h2>
+      <p id="passage-schedule--fe9739a463c77d98" data-passage="schedule">예제 루프에서 L<sub>0</sub>를 cycle 0에 발행하면, MUL이 비어 있어도 M<sub>0</sub>를 cycle 1에 발행할 수 없다. 입력이 cycle 2에 준비되기 때문이다. 반대로 2.3절의 독립적인 M과 A는 입력이 준비되어 있어도 쓰기 포트에서 부딪힌다. 스케줄을 검사할 때는 <strong>값을 기다리는 조건</strong>과 <strong>자원 용량을 지키는 조건</strong>을 따로 본다<cite data-ref="aho2006" data-loc="10.1–10.2절"></cite>.</p>
+      <div id="passage-schedule--42ce701ad069b598" data-passage="schedule" class="def"><span class="head">정의 2.7 (기계 모델)</span>
+        <p id="passage-schedule--eee6253575880dab" data-passage="schedule">기계 모델은 유한한 자원 집합 R과 용량 c : R → ℕ₀, 그리고 연산 종류마다 지연 ℓ와 예약표 ρ로 이루어진다. issue width는 자원 issue의 용량으로 들어간다.</p>
+      </div>
+      <p id="passage-schedule--a67d42e36cd1e5b3" data-passage="schedule">연산들의 유한 집합을 V라 하고, 각 연산의 발행 cycle을 정한 함수 σ : V → ℕ₀를 스케줄이라 하자. 스케줄 σ에서 cycle t의 자원 r <strong>총사용량</strong>을 U<sub>σ</sub>(r, t)로 쓴다.</p>
+      <div id="passage-schedule--d4b39141017e9ed7" data-passage="schedule" class="math">U<sub>σ</sub>(r, t) = Σ<sub>v∈V</sub> ρ<sub>v</sub>(r, t − σ(v))</div>
+      <p id="passage-schedule--d91b86b0c7006b4d" data-passage="schedule">t − σ(v)는 v를 발행한 뒤 지난 cycle 수다. 각 연산의 예약표를 실제 발행 시각에 맞추어 옮기고, 같은 cycle의 사용량을 더한 값이 U<sub>σ</sub>(r, t)다.</p>
+      <div id="passage-schedule--8373a890c47d37e8" data-passage="schedule" class="def"><span class="head">정의 2.8 (스케줄과 합법성)</span>
+        <p id="passage-schedule--f925e694031564ab" data-passage="schedule">연산 집합 V의 <strong>스케줄(schedule)</strong>은 함수 σ : V → ℕ₀다. v가 u를 기다려야 하는 연산 쌍 (u, v)의 집합 E와, 그때 σ(v) − σ(u)가 가져야 하는 최솟값 ℓ(u, v)가 주어졌을 때, 스케줄 σ가 다음 두 조건을 만족하면 합법(legal)이라고 한다.</p>
+        <div id="passage-schedule--1ee62df64e8f3b4e" data-passage="schedule" class="math">(D) 모든 (u, v) ∈ E에 대해   σ(v) ≥ σ(u) + ℓ(u, v)
+(R) 모든 r ∈ R, t ∈ ℕ₀에 대해   U<sub>σ</sub>(r, t) ≤ c(r)</div>
+        <p id="passage-schedule--5024f2f840604a9b" data-passage="schedule">(R)은 어느 cycle에서든 연산들의 자원 사용량 합이 그 자원의 용량 이하여야 한다는 뜻이다.</p>
+      </div>
+      <p id="passage-schedule--feeb0f41ec2fe47e" data-passage="schedule">이 장에서는 v가 u의 결과를 읽는 쌍만 E에 넣고 ℓ(u, v) = ℓ(u)로 둔다. 따라서 ℓ(u, v)는 음이 아닌 정수다. 다른 종류의 의존까지 넣으면 0이나 음수도 나온다(4.2절).</p>
+      <p id="passage-schedule--25878671aa9427ba" data-passage="schedule">2.3절의 예에서 t = 5이면 M의 offset은 5 − 2 = 3, A의 offset은 5 − 4 = 1이다. 따라서 (R)의 왼쪽은 ρ<sub>M</sub>(WB, 3) + ρ<sub>A</sub>(WB, 1) = 1 + 1 = 2가 되어 WB의 용량 1을 넘는다. 발행 전에는 t − σ(v)가 음수이므로 사용량을 0으로 센다.</p>
+      <p id="passage-schedule--1c9a6440ec044fd3" data-passage="schedule">두 조건은 주어진 E와 자원 모델에 대한 합법성을 판정한다. 예를 들어 E에서 load→곱셈을 빼면, 곱셈을 먼저 배치해도 (D)를 통과할 수 있다. 실제 코드의 정확성을 보장하려면 메모리 접근 순서와 예외, 같은 명령어에 넣을 수 있는 연산 조합 등도 실행 계약에 맞춰 확인해야 한다(<a href="ch03-contract.html#what-contract">3.1절</a>).</p>
+      <p id="passage-schedule--1a64a313aa57b127" data-passage="schedule">예제 기계의 store는 발행 cycle에만 bank를 쓴다. bank를 cycle 0과 1에 쓰는 store라면, cycle 0에 발행해 cycle 1에 메모리에 반영되더라도 bank는 cycle 2에 빈다. 결과와 자원 사용이 모두 끝날 때까지의 간격을 <strong>extent</strong>라고 한다. 이 store의 extent는 2다.</p>
+      <div id="passage-schedule--6f4136b1dda143c6" data-passage="schedule" class="def"><span class="head">정의 2.9 (extent와 완료 시간)</span>
+        <p id="passage-schedule--6d2454a4ab365676" data-passage="schedule">연산 v의 extent는 ε(v) = max({ℓ(v)} ∪ {k + 1 : r ∈ R, k ∈ ℕ₀, ρ<sub>v</sub>(r, k) &gt; 0})이다. 스케줄 σ의 완료 시간은 T(σ) = max<sub>v∈V</sub> (σ(v) + ε(v))다. V가 비어 있으면 T(σ) = 0으로 둔다.</p>
+      </div>
+      <p id="passage-schedule--cf2ef150d4d82988" data-passage="schedule">offset k에 자원을 쓰면 [k, k + 1) 구간을 차지하므로 점유 종료는 k + 1이다. 자원을 쓰지 않는 연산의 extent는 지연 ℓ(v)다.</p>
+      <p id="passage-schedule--487f218d79c91bb7" data-passage="schedule">정의 2.2의 완료 시각 σ(v) + ℓ(v)는 연산 하나에 붙는 시각이고, 완료 시간 T(σ)는 스케줄 전체에 붙는 값이다. 점유가 지연보다 늦게 끝나는 연산이 있으면 T(σ)는 가장 늦은 완료 시각보다 클 수 있다. 2.2절의 p &gt; 5인 곱셈기가 그런 예다.</p>
+      <p id="passage-schedule--fe5ca445f9101b00" data-passage="schedule">(R)은 스케줄이 쓰는 자원마다 cycle 0부터 T(σ) − 1까지만 검사하면 된다. 모든 점유는 완료 시각 T(σ) 전에 끝난다.</p>
+      <details class="impl"><summary>검사 범위가 유한한 이유</summary>
+        <p id="passage-schedule--272f11a0412150d8" data-passage="schedule">연산 v가 offset k에 자원을 쓰면 정의 2.9에 따라 k + 1 ≤ ε(v)다. 따라서 사용 cycle은 σ(v) + k ≤ σ(v) + ε(v) − 1 ≤ T(σ) − 1이다. 그 뒤의 사용량은 0이고, 스케줄이 쓰지 않는 자원도 사용량이 늘 0이다.</p>
+      </details>
+      <div id="passage-schedule--d675a1f8554c03f3" data-passage="schedule" class="example"><span class="head">예제 2.3 (합법성 검사)</span>
+        <p id="passage-schedule--ba20366fa73b46a1" data-passage="schedule">예제 기계에서 N = 2인 루프를 σ(L<sub>0</sub>) = 0, σ(L<sub>1</sub>) = 0으로 배치하면 (R)을 어긴다. cycle 0에 LD 유닛(용량 1)을 둘이 쓴다. σ(M<sub>0</sub>) = 1로 배치하면 (D)를 어긴다. σ(M<sub>0</sub>) − σ(L<sub>0</sub>) = 1 &lt; ℓ(L<sub>0</sub>, M<sub>0</sub>) = 2다.</p>
+        <p id="passage-schedule--142abb6b91a6f74f" data-passage="schedule">이번에는 1장의 겹친 실행에서 두 반복을 발행한다. 두 반복에서 모두 L→M, M→A, A→S의 발행 간격이 2, 3, 1이라 각 edge의 지연을 만족한다. 따라서 (D)는 성립한다.</p>
+        <p id="passage-schedule--6d6cf4eeccc31cb2" data-passage="schedule">(R)을 검사할 범위를 구하자. 예제 기계의 연산은 발행 cycle에만 자원을 쓰므로 ε(v) = ℓ(v)다. 가장 늦게 완료되는 S<sub>1</sub>은 cycle 7에 발행해 8에 기록하므로 T(σ) = 8이다. cycle 0–7을 확인하면 된다.</p>
+        <p id="passage-schedule--100ffe5e4dde0d5a" data-passage="schedule">L은 cycle 0·1, M은 2·3, A는 5·6, S는 6·7에 발행된다. 두 연산이 함께 발행되는 cycle은 6뿐이고 issue 용량은 4다. A와 S는 서로 다른 유닛을 쓰며, load는 x의 bank, store는 y의 bank를 쓴다. 모든 자원의 용량을 지키므로 (R)도 성립한다.</p>
+      </div>
+
+
+      <h2 data-passage="bounds" id="bounds"><span class="sec">2.5</span>자원 하한과 메모리 bank</h2>
+      <p id="passage-bounds--e4fdd17a06756986" data-passage="bounds">1장에서는 cycle 6에 L<sub>6</sub>과 S<sub>0</sub>를 함께 발행했다. 두 배열을 같은 bank에 두면, 두 접근의 메모리 범위가 겹치지 않아도 포트 하나를 두고 충돌한다. 반복마다 이 포트를 두 번 써야 하므로 N회 반복에 적어도 2N cycle이 필요하다. 이렇게 자원 사용량과 용량에서 <strong>하한(lower bound)</strong>을 구할 수 있다.</p>
+      <div id="passage-bounds--73de6bcd784b6909" data-passage="bounds" class="prop"><span class="head">성질 2.2 (자원 하한)</span>
+        <p id="passage-bounds--769ad14469cc849d" data-passage="bounds">합법인 모든 스케줄 σ와 모든 자원 r에 대해, r의 총 수요를 D(r) = Σ<sub>v∈V</sub> Σ<sub>k≥0</sub> ρ<sub>v</sub>(r, k)라 하면 D(r) ≤ c(r) · T(σ)이다. 따라서 T(σ) ≥ max ⌈D(r) / c(r)⌉이다. 여기서 max는 c(r) ≥ 1인 자원에 대해 잡는다.</p>
+        <p id="passage-bounds--8bb3ac6a3a1544b9" data-passage="bounds" class="proof">모든 점유는 구간 [0, T(σ)) 안에 있다(정의 2.9). 총 수요는 D(r) = Σ<sub>t=0</sub><sup>T(σ)−1</sup> U<sub>σ</sub>(r, t)이고, 각 항은 c(r) 이하이므로(조건 R) D(r) ≤ c(r) · T(σ)다. c(r) ≥ 1이면 양변을 c(r)로 나누고 T가 정수임을 쓰면 된다.</p>
+      </div>
+      <p id="passage-bounds--46826f0792e781ee" data-passage="bounds">ST 유닛의 용량만 세면 하한은 N이다. 1장의 성질 1.1은 첫 store가 cycle 6에나 가능하다는 조건을 결합해 N + 6을 얻었다. x와 y가 같은 bank에 있으면 그 bank의 수요는 load와 store를 합친 2N이고 용량은 1이므로, 성질 2.2는 2N을 준다. 이때는 N + 6과 2N을 모두 지켜야 하므로 둘 중 큰 값이 하한이다(표 2.2).</p>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 2.2 x와 y가 같은 bank에 있을 때</caption>
+        <thead><tr><th class="num">N</th><th class="num">성질 1.1의 하한 N + 6</th><th class="num">bank 하한 2N</th><th class="num">완료 시간</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-bounds--d4735e3a265e16ee" data-passage="bounds" class="num">2</td><td data-passage="bounds" class="num">8</td><td id="passage-bounds--4b227777d4dd1fc6" data-passage="bounds" class="num">4</td><td data-passage="bounds" class="num">8</td></tr>
+          <tr><td data-passage="bounds" class="num">8</td><td id="passage-bounds--8527a891e2241369" data-passage="bounds" class="num">14</td><td data-passage="bounds" class="num">16</td><td data-passage="bounds" class="num">16</td></tr>
+          <tr><td id="passage-bounds--6b51d431df5d7f14" data-passage="bounds" class="num">12</td><td id="passage-bounds--4ec9599fc203d176" data-passage="bounds" class="num">18</td><td data-passage="bounds" class="num">24</td><td data-passage="bounds" class="num">24</td></tr>
+        </tbody>
+      </table></div>
+      <p id="passage-bounds--6569b5378a88aa90" data-passage="bounds">모든 load를 cycle 0~N − 1에 먼저 발행하고, 반복 i의 곱셈과 덧셈을 i + 2, i + 5에 발행한다. store는 마지막 load 발행이 지난 뒤 값이 준비되는 대로 내보낸다. 첫 store는 cycle max(N, 6)에, 나머지는 그 뒤 매 cycle에 발행하면 완료 시간은 max(2N, N + 6)이다. 이 시간표가 두 하한 중 큰 값을 달성하므로 표 2.2의 완료 시간은 최소다.</p>
+      <div class="widget" data-widget="axpy" data-n="8" data-view="bars"></div>
+      <div id="passage-bounds--eebdfd45677d65bf" data-passage="bounds" class="practice"><span class="head">실습 2.1</span>
+        <p id="passage-bounds--4825e7f73bb31e28" data-passage="bounds">굵은 막대는 발행부터 결과가 준비될 때까지, 얇은 띠는 유닛 점유를 표시한다. <strong>MUL latency</strong>를 5로 바꾸면 곱셈 사이의 발행 간격은 그대로이고 덧셈과 store가 늦어진다. 지연을 3으로 되돌린 뒤 <strong>MUL 점유</strong>를 3으로 바꾸면 곱셈의 발행 간격이 늘어난다. 점유를 1로 되돌리고 <strong>x·y 같은 bank</strong>를 켜서 N이 2, 8, 12일 때 표 2.2를 재현하라.</p>
+      </div>
+
+
+      <h2 data-passage="implementations" id="implementations"><span class="sec">2.6</span>실제 구현: 기계 모델을 적는 법</h2>
+      <p id="passage-implementations--0bf20e4624662246" data-passage="implementations">실제 컴파일러는 대상 기계마다 값 전달에 필요한 간격과 자원 점유를 적어 둔다. 아래의 LLVM과 GCC 설명에서 instruction은 이 책의 연산에 해당한다.</p>
+      <h3 data-passage="impl-llvm" id="impl-llvm"><span class="sec">2.6.1</span>LLVM</h3>
+      <p id="passage-impl-llvm--0a8b38d78669bbba" data-passage="impl-llvm">LLVM은 대상 기계의 스케줄 정보를 기계 기술 언어 TableGen으로 적는다. <code>WriteRes</code>는 연산 종류마다 결과 지연과 자원 점유를 따로 적는다. <code>ReadAdvance</code>는 특정 피연산자에 대해 그 값을 만든 연산과의 최소 발행 간격, 곧 정의 2.8의 ℓ(u, v)를 조정한다. 예를 들어 우회 전달 경로로 결과를 더 일찍 받는 피연산자는 간격이 줄어든다<cite data-ref="llvm-snapshot" data-loc="TargetSchedule.td · ReadAdvance"></cite>.</p>
+      <details class="impl"><summary>소스 읽기: machine model, itinerary, Hexagon</summary>
+      <p id="passage-impl-llvm--6c0114a552589785" data-passage="impl-llvm">LLVM은 TableGen으로 두 가지 형식을 지원한다. 새 형식인 machine model은 <code>SchedMachineModel</code>에 issue width 등을 두고, 실행 자원을 <code>ProcResource</code>로 선언하며, 연산 종류마다 <code>WriteRes</code>(또는 <code>SchedWriteRes</code>)로 지연과 사용 자원을 적는다.</p>
+      <p id="passage-impl-llvm--a7787d42356f7cf3" data-passage="impl-llvm">자원을 놓는 cycle은 <code>ReleaseAtCycles</code>로 적는데, <code>TargetSchedule.td</code>의 주석은 이를 "명령이 발행된 cycle을 기준으로 자원을 놓는 cycle"로 설명한다<cite data-ref="llvm-snapshot" data-loc="llvm/include/llvm/Target/TargetSchedule.td"></cite>. 붙잡기 시작하는 cycle은 <code>AcquireAtCycles</code>로 따로 적을 수 있으며, 두 값 모두 발행 cycle을 기준으로 센다. <code>AcquireAtCycles</code>부터 <code>ReleaseAtCycles</code> 직전까지의 cycle이 이 장의 점유다.</p>
+      <p id="passage-impl-llvm--6b18ab1eafe53434" data-passage="impl-llvm">예전 형식인 itinerary는 <code>FuncUnit</code>, <code>InstrStage</code>, <code>InstrItinData</code>, <code>Bypass</code>로 cycle별 단계를 적는다<cite data-ref="llvm-snapshot" data-loc="llvm/include/llvm/Target/TargetItinerary.td"></cite>. 이는 자원마다 붙잡는 구간을 적는 machine model보다 정의 2.5의 예약표에 더 가깝다.</p>
+      <p id="passage-impl-llvm--edd759119cf36320" data-passage="impl-llvm">Hexagon은 <code>HexagonSchedule.td</code>와 이 파일이 포함하는 itinerary에 기능 유닛과 연산별 사용 가능 자원을 적는다. 빌드 때 <code>DFAPacketizerEmitter</code>가 만든 자동기계 표는 현재 packet에 연산을 추가할 때 유닛 배정이 가능한지 판정한다<cite data-ref="llvm-snapshot" data-loc="llvm/include/llvm/CodeGen/DFAPacketizer.h"></cite>. 2.3절의 WB 충돌처럼 서로 다른 cycle에 발행한 연산 사이의 충돌은 이 표의 범위 밖이어서, 여러 cycle의 자원 사용을 합산하는 검사로 따로 잡아야 한다.</p>
+      </details>
+      <h3 data-passage="impl-gcc" id="impl-gcc"><span class="sec">2.6.2</span>GCC</h3>
+      <p id="passage-impl-gcc--14ac7a40848f85c8" data-passage="impl-gcc">GCC는 <code>define_insn_reservation</code>에 연산 종류별 지연과 cycle별 자원 사용을 적는다. GCC를 빌드할 때 <code>genautomata</code>가 이 선언을 자동기계로 바꾼다. 스케줄러는 현재 자원 상태에 후보 연산을 추가할 수 있는지 표를 질의한다<cite data-ref="gcc-pipeline-doc"></cite>.</p>
+      <h3 data-passage="impl-aie" id="impl-aie"><span class="sec">2.6.3</span>AMD Peano</h3>
+      <p id="passage-impl-aie--4ee7aaf8ebe28931" data-passage="impl-aie">Peano는 cycle별 유닛 예약과 함께, 같은 시각에 실행할 메모리 연산이 어느 bank를 쓰는지도 검사한다. 서로의 값을 기다릴 일이 없는 메모리 연산도 같은 bank를 쓰면 발행이 제한될 수 있다.</p>
+      <details class="impl"><summary>소스 읽기: AIEHazardRecognizer</summary>
+      <p id="passage-impl-aie--a37932c903b0ab56" data-passage="impl-aie">AI Engine용 Peano(llvm-aie)는 LLVM의 형식 위에 자체 hazard 검사를 둔다. <code>AIEHazardRecognizer</code>는 기능 유닛 사용을 cycle별 scoreboard(<code>ResourceScoreboard&lt;FuncUnitWrapper&gt;</code>)로 추적하고, 메모리 접근의 bank 정보(<code>getMemoryBanks</code>)도 함께 검사한다<cite data-ref="llvm-aie-snapshot" data-loc="llvm/lib/Target/AIE/AIEHazardRecognizer.h"></cite>. 2.5절의 bank 충돌을 컴파일러 안에서 다루는 예다.</p>
+      </details>
+
+      <h2 data-passage="pitfalls" id="pitfalls">흔한 오해와 함정</h2>
+      <ol class="pitfalls">
+        <li id="passage-pitfalls--67058d6978b246b2" data-passage="pitfalls"><span class="claim">오해: 지연이 긴 유닛은 처리량이 낮다.</span> 그림 2.1의 파이프라인 곱셈기는 결과가 준비되기까지 3 cycle이 걸려도 매 cycle 곱셈 하나를 받는다. 이전 반복의 결과를 기다리는 루프에서는 지연이 반복의 발행 간격을 제한할 수 있다.</li>
+        <li id="passage-pitfalls--3d6a4f53113ca9e0" data-passage="pitfalls"><span class="claim">오해: 서로 다른 유닛을 쓰고 서로의 결과를 읽지 않는 두 연산은 언제든 함께 발행할 수 있다.</span> 쓰기 포트나 bank처럼 공유하는 자원이 나중 cycle에 겹칠 수 있다(그림 2.2). 예약표 전체를 겹쳐 봐야 한다.</li>
+        <li id="passage-pitfalls--9aba6bebd1327588" data-passage="pitfalls"><span class="claim">오해: 문서의 latency를 그대로 옮기면 된다.</span> 결과 기록까지의 시간, 값을 읽을 수 있을 때까지의 시간, 유닛을 다시 쓸 수 있을 때까지의 시간을 구분해 옮긴다. C67x의 MPYI는 문서에 functional unit latency 4로 적혀 있지만, 이 책의 지연으로는 9이고 4는 점유다(2.2절 곁가지).</li>
+        <li id="passage-pitfalls--edf8a4602620cffd" data-passage="pitfalls"><span class="claim">오해: 주소가 다르면 동시에 실행할 수 있다.</span> 접근하는 메모리 범위가 겹치지 않아도 같은 bank의 포트를 공유하면 같은 cycle에 발행할 수 없을 수 있다. 예제 루프에서 x와 y를 같은 bank에 두면 N = 8의 완료 시간이 14에서 16으로 늘어난다(표 2.2).</li>
+      </ol>
+
+      <h2 data-passage="summary" id="summary">요약</h2>
+      <ul>
+        <li id="passage-summary--7bbd9c6e3a93793d" data-passage="summary">발행은 연산을 시작하는 사건, 기록은 결과를 타깃 레지스터나 메모리에 쓰는 사건이다. 지연 ℓ(v)는 발행부터 결과를 읽을 수 있다고 보장하는 첫 cycle까지의 간격이다. 예제 기계는 그 cycle에 기록하고, 같은 cycle의 읽기는 기록 뒤에 한다.</li>
+        <li id="passage-summary--aa0cae68ffe78270" data-passage="summary">점유는 연산이 자원을 쓰는 상대 cycle의 집합이다. 예제처럼 반복 사이에 의존이 없으면 점유가 반복의 처리량을 제한하고, 지연은 한 반복의 사슬 길이를 정한다.</li>
+        <li id="passage-summary--293ff5d70aa1a044" data-passage="summary">예약표 ρ<sub>v</sub>(r, k)는 연산의 cycle별 자원 사용을 적는다. 두 예약표를 겹치면 금지 거리가 나온다. 금지 거리는 두 연산씩만 보므로 한 cycle의 수요를 모두 더하는 검사를 대신하지 못한다.</li>
+        <li id="passage-summary--bdab73af59bf068d" data-passage="summary">스케줄 σ는 의존 조건 (D)와 자원 조건 (R)을 만족할 때 합법이다. 합법성은 시간과 자원만 말한다.</li>
+        <li id="passage-summary--a99f3c6d950b881f" data-passage="summary">완료 시간은 extent를 포함해 정의하며, 자원 하한 ⌈D(r) / c(r)⌉ 아래로 내려갈 수 없다.</li>
+        <li id="passage-summary--d69e890928a8bded" data-passage="summary">LLVM, GCC, Peano는 각자의 형식으로 지연과 cycle별 자원 사용을 적고, 자원 충돌 검사를 미리 계산된 자동기계나 scoreboard로 빠르게 한다.</li>
+      </ul>
+
+      <h2 data-passage="notes" id="notes">장 노트</h2>
+      <div class="notes">
+        <p id="passage-notes--e4abb075c9544611" data-passage="notes">이 장의 구성은 Aho 외의 10.1절(프로세서 구조)과 10.2절(스케줄링 제약)을 따랐다<cite data-ref="aho2006" data-loc="10.1–10.2절"></cite>. 그 책도 자원 예약표와 데이터 의존 제약을 나누어 정의한다. 예약표와 충돌 벡터는 파이프라인 설계 문헌에서 왔고, Kogge의 책이 고전적인 정리다<cite data-ref="kogge1981"></cite>. VLIW 쪽에서는 Fisher·Faraboschi·Young이 ISA와 마이크로아키텍처 설계가 지연과 점유를 어떻게 정하는지 다룬다<cite data-ref="fisher2005" data-loc="4–5장"></cite>.</p>
+        <p id="passage-notes--ca76421e99aba717" data-passage="notes">TI의 지연 용어는 C67x 명령어 집합 문서의 표 3-8을 따랐다<cite data-ref="ti-spru733" data-loc="표 3-8"></cite>. LLVM의 machine model과 itinerary 형식은 고정 snapshot의 <code>TargetSchedule.td</code>와 <code>TargetItinerary.td</code>에서<cite data-ref="llvm-snapshot"></cite>, Peano의 hazard 검사는 <code>AIEHazardRecognizer.h</code>에서 확인했다<cite data-ref="llvm-aie-snapshot"></cite>.</p>
+        <p id="passage-notes--2d63dbe1c824eab5" data-passage="notes">더 읽을 곳. 이전 판 <a href="02-contract.html#reservation">2장의 예약표 절</a>에는 issue width와 레지스터 파일 포트를 자원으로 다루는 예가 더 있다.</p>
+      </div>
+
+      <h2 data-passage="references" id="references">참고문헌</h2>
+      <div class="bibliography"></div>
+
+      <h2 data-passage="exercises" id="exercises">연습문제</h2>
+      <ol class="chapter-exercises">
+        <li id="passage-exercises--15a12a5e0e28b2ef" data-passage="exercises"><span class="stars">★</span>N = 100에서 곱셈의 지연을 2 늘리는 것과 점유를 2 늘리는 것은 각각 완료 시간을 얼마나 늘리는가?
+          <details><summary>답</summary><p id="passage-exercises--80a9f4cd1dbad50e" data-passage="exercises">지연 +2는 108 − 106 = 2 cycle, 점유 +2는 304 − 106 = 198 cycle이다.</p></details></li>
+        <li id="passage-exercises--bb5e5865c50794c0" data-passage="exercises"><span class="stars">★</span>x와 y가 같은 bank에 있을 때 N = 4와 N = 20의 완료 시간 하한을 구하라. 어느 하한이 지배하는가?
+          <details><summary>답</summary><p id="passage-exercises--46984e4d1d3abdf6" data-passage="exercises">N = 4: max(10, 8) = 10, 성질 1.1의 하한이 지배한다. N = 20: max(26, 40) = 40, bank가 지배한다. 경계는 N + 6 = 2N인 N = 6이다.</p></details></li>
+        <li id="passage-exercises--88883827ba501b5a" data-passage="exercises"><span class="stars">★★</span>MUL 자원과 slot을 늘려, 각 곱셈기에 독립적으로 발행할 수 있다고 하자. 곱셈기는 발행 후 3 cycle 동안 점유되고 다른 유닛의 지연과 용량은 그대로다. 곱셈기가 두 개라면 첫 곱셈부터 마지막 곱셈까지 최소 몇 cycle이 필요한가? 임의의 N에서 N + 6을 달성하려면 곱셈기가 몇 개 필요한가?</li>
+        <li id="passage-exercises--898d5a480fdf9816" data-passage="exercises"><span class="stars">★★</span>store가 지연 1, bank 점유 2(offset 0과 1)라고 하자. x와 y가 다른 bank일 때 N = 8의 완료 시간 하한은 얼마인가? extent는 하한에 어떻게 들어가는가?</li>
+        <li id="passage-exercises--63e686464534a65c" data-passage="exercises"><span class="stars">★★</span>같은 cycle에서는 읽기가 기록보다 먼저이고 우회 전달이 없다고 하자. 발행에서 기록까지의 간격은 같다. load→곱셈, 곱셈→덧셈, 덧셈→store 사이의 발행 간격과 예제 루프의 완료 시간은 어떻게 바뀌는가?
+          <details><summary>답</summary><p id="passage-exercises--346e219a16cbf971" data-passage="exercises">사슬이 3 + 4 + 2 = 9가 되어 반복 하나가 10 cycle이고, 완료 시간은 N + 9다. N = 8이면 17이다.</p></details></li>
+        <li id="passage-exercises--b558f19f2e9522c0" data-passage="exercises"><span class="stars">★★★</span>정의 2.6의 금지 거리 집합을 모든 연산 종류의 쌍에 대해 구하는 알고리즘을 쓰고, 그 복잡도를 예약표의 크기로 나타내라. 이 집합만으로 합법성 조건 (R)을 판정할 수 없는 경우가 있는가? (힌트: 세 연산이 같은 cycle에 같은 자원을 쓰고 용량이 2인 경우를 생각하라.)</li>
+      </ol>
+
+      <h2 data-passage="solutions" id="solutions">연습 문제 풀이</h2>
+      <div class="solutions">
+        <h3>연습 문제 2.1</h3>
+        <p id="passage-solutions--4f61d7ac51a4fd8d" data-passage="solutions">30 cycle이다. 곱셈은 3 cycle마다 발행되어 σ(M<sub>i</sub>) = 2 + 3i이고, 덧셈은 그 5 cycle 뒤인 7 + 3i, store는 8 + 3i다. 마지막 S<sub>7</sub>이 29에 발행되어 30에 끝난다. 성질 2.1의 식에 사슬 증가분 2를 더한 3(N − 1) + 9와 같다. 두 효과는 더해진다.</p>
+        <h3>연습 문제 2.2</h3>
+        <p id="passage-solutions--dca037d58417aea7" data-passage="solutions">WB를 쓰는 offset은 곱셈 3, load 2, 덧셈 1이다. a 다음 b의 금지 거리는 k<sub>a</sub> − k<sub>b</sub>가 양수일 때 그 값이다. 곱셈 다음 덧셈 2, 곱셈 다음 load 1, load 다음 덧셈 1이다. 나머지 순서쌍은 차가 0 이하라서 양의 금지 거리가 없다. 같은 종류끼리는 차가 0이므로 같은 cycle에 두 개를 발행하는 것만 금지된다(WB 용량 1).</p>
+      </div>
+
+      <span id="next" aria-hidden="true"></span>
+      <details data-passage="solutions" class="formal-notes" id="formal-notes">
+        <summary>선택 읽기 · 형식 증명 자료</summary>
+        <p id="passage-solutions--3331e97ded7bc827" data-passage="solutions">본문의 정의와 계산을 증명 보조기 Lean 4로 확인하는 자료다. VLIW를 공부하는 데 이 자료나 Lean 지식은 필요하지 않다. 형식화된 명세와 증명까지 확인하려는 독자를 위해 원본의 파일과 정리 이름을 모았다.</p>
+        <div class="aside"><span class="head">지연</span>
+        <p id="passage-solutions--fe149f717b7a1769" data-passage="solutions">이 절의 정의는 Lean 저장소 <code>vliw-lean</code>의 <code>Vliw/Ch02/Machine.lean</code>에 같은 순서로 적혀 있다.</p>
+        <ul>
+          <li id="passage-solutions--bb562f6780e8d75f" data-passage="solutions">정의 2.1은 <code>Schedule</code>, 정의 2.2는 <code>Machine.lat</code>과 <code>Machine.completion</code>, 정의 2.3은 <code>Machine.Readable</code>이다.</li>
+          <li id="passage-solutions--0578f18bbd0a55b4" data-passage="solutions"><code>axpy_depOk_iff_readable</code>(<code>TinyMachine.lean</code>)은 예제 루프에서 조건 (D)가 정의 2.3의 "결과를 읽을 수 있다"와 같은 말임을 보인다.</li>
+          <li id="passage-solutions--8387e40e50275e85" data-passage="solutions">예제 2.1의 숫자와 "읽기가 먼저인 기계"의 17, 80은 <code>Vliw/Ch02/Examples.lean</code>에서 컴파일러가 다시 계산한다. 17은 여덟 반복을 겹친 완료 시간이고, 80은 반복당 10 cycle인 반복 여덟 개를 겹치지 않고 하나씩 실행한 완료 시간이다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">점유</span>
+        <p id="passage-solutions--49d47f932650097b" data-passage="solutions">점유와 성질 2.1은 <code>Machine.lean</code>, <code>Bounds.lean</code>, <code>Attain.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--38eeb6762459d19e" data-passage="solutions">정의 2.4는 <code>Machine.cap</code>과 <code>Machine.occupancy</code>다.</li>
+          <li id="passage-solutions--7bbcb79a418d2bbd" data-passage="solutions">성질 2.1은 <code>axpy_makespan_ge_occupancy</code>다. 모든 N ≥ 1에 대해 증명하며, 증명의 두 단계가 <code>axpy_mul_gap</code>(곱셈의 발행은 서로 p 이상 떨어진다)과 <code>axpy_mul_bound</code>로 나뉘어 있다.</li>
+          <li id="passage-solutions--fa44ba693275f1dd" data-passage="solutions"><code>minMakespan_occupancy</code>는 1 ≤ p ≤ 5이면 하한 p(N − 1) + 7을 실제로 달성하는 합법 스케줄이 있음을 보인다. 표 2.1의 각 행은 <code>Examples.lean</code>에 있다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">예약표와 금지 거리</span>
+        <p id="passage-solutions--5af69d5547c0a093" data-passage="solutions">예약표는 <code>Machine.lean</code>, 금지 거리는 <code>Forbidden.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--973634634c654e47" data-passage="solutions">정의 2.5의 ρ는 연산 종류별 사용 목록 <code>Machine.table</code>에서 정의한 <code>Machine.rho</code>다.</li>
+          <li id="passage-solutions--dc913b9e8b938cd2" data-passage="solutions">정의 2.6은 명제 <code>Forbidden</code>과 그것을 판정하는 함수 <code>isForbidden</code>으로 나누어 적고, <code>isForbidden_iff</code>가 둘이 같음을 보인다.</li>
+          <li id="passage-solutions--2bef2aed4ddb0a99" data-passage="solutions"><code>not_forbidden_of_legal</code>은 합법 스케줄의 서로 다른 두 연산이 금지 거리에 놓이지 않음을 증명한다. 역이 성립하지 않는 예는 <code>Examples.lean</code>의 <code>twoAdders</code>다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">합법성과 검사기</span>
+        <p id="passage-solutions--cff3dbd4451cde14" data-passage="solutions"><code>Vliw/Ch02/Legal.lean</code>은 명세와 검사기를 따로 적고 정리로 잇는다.</p>
+        <ul>
+          <li id="passage-solutions--cc74bc36df507815" data-passage="solutions">정의 2.8의 조건 (D), (R)과 합법성은 명제 <code>DepOk</code>, <code>ResOk</code>, <code>Legal</code>이다. (R)은 모든 자원과 모든 cycle에 대한 명제라 그대로는 실행할 수 없다.</li>
+          <li id="passage-solutions--141a73b27d0f0943" data-passage="solutions"><code>check</code>는 예약표에 나오는 자원과 T(σ) 이전의 cycle만 보는 실행 가능한 검사기다. <code>check_iff_legal</code>이 검사기가 참을 내는 것과 합법인 것이 같음을 증명한다.</li>
+          <li id="passage-solutions--3c794c214f5d649a" data-passage="solutions">유한한 경우만 봐도 되는 근거가 <code>usage_eq_zero_of_makespan_le</code>와 <code>usage_eq_zero_of_not_mem_usedResources</code>다. 정의 2.9는 <code>Machine.extent</code>와 <code>makespan</code>이다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">자원 하한</span>
+        <p id="passage-solutions--6e9e787837aae692" data-passage="solutions">성질 2.2와 이 절의 숫자는 <code>Bounds.lean</code>, <code>Attain.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--50ac14b6f55191af" data-passage="solutions">성질 2.2는 <code>demand_le_cap_mul_makespan</code>(D(r) ≤ c(r)·T(σ))이고, 올림 꼴은 <code>ceilDiv_demand_le_makespan</code>이다. 올림 꼴에는 c(r) ≥ 1이 필요하다.</li>
+          <li id="passage-solutions--cf1db4c258d99086" data-passage="solutions"><code>minMakespan_shared</code>는 x와 y가 같은 bank에 있을 때 가장 짧은 완료 시간이 정확히 max(N + 6, 2N)임을 보인다.</li>
+        </ul>
+      </div>
+      </details>
+    
+    <section class="reader-tools" id="reader-tools" aria-label="함께 읽기" data-repo="https://github.com/Maokami/vliw-compiler-book-public">
+      <h2>함께 읽기</h2>
+      <p>문장을 선택하거나 문단을 지정해 링크와 인용문을 복사할 수 있습니다.</p>
+      <button type="button" id="choose-passage" aria-pressed="false" hidden>문단 고르기</button>
+      <a href="https://github.com/Maokami/vliw-compiler-book-public/discussions">질문·토론</a>
+      <a href="https://github.com/Maokami/vliw-compiler-book-public/issues">수정 제안과 처리 상태</a>
+      <a href="reader-guide.html">이용 안내</a>
+      <small>원고 리비전 <code title="76933671f1b8ea76f4538c73a38dd5d4045189b3">7693367</code></small>
+    </section>
+    </article>
+  </main>
+</div>
+<script src="assets/refs.js"></script>
+<script src="assets/cite-index.js"></script>
+<script src="assets/course.js"></script>
+<script src="assets/engine-core.js"></script>
+<script src="assets/engine-accel.js"></script>
+<script src="assets/w-core.js"></script>
+<script src="assets/w-accel.js"></script>
+<script src="assets/w-reservation.js"></script>
+</body>
+</html>

@@ -1,0 +1,724 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>타일 파이프라인과 버퍼 · VLIW 컴파일러 교재</title>
+<link rel="stylesheet" href="assets/course.css">
+<link rel="stylesheet" href="assets/w-core.css">
+<link rel="stylesheet" href="assets/w-accel.css">
+<meta name="book-source-commit" content="76933671f1b8ea76f4538c73a38dd5d4045189b3"></head>
+<body>
+<div class="layout">
+  <aside class="sidebar" aria-label="목차"></aside>
+  <button class="menu-btn" type="button" aria-label="목차 열기">☰ 목차</button>
+  <main>
+    <article class="content">
+      <div class="kicker">III. 가속기형 VLIW · 8장</div>
+      <h1>타일 파이프라인과 버퍼: 90이 아니라 45, 버퍼가 하나면 70</h1>
+      <p class="lede">타일 하나를 load, tensor, vector, store 순서로 처리하면 15 cycle이 걸립니다. 여섯 타일은 90이 아니라 45 cycle에 끝납니다. 같은 일을 DMA 엔진 하나로 load와 store를 모두 처리하게 하면 49, 버퍼를 하나만 두면 70이 됩니다. 이 장은 이 숫자들을 cycle 단위로 다시 계산합니다.</p>
+
+      <dl class="chapter-meta">
+        <dt>선행</dt><dd><a href="02-contract.html">2장</a>의 latency와 점유(occupancy) 구분, <a href="05-modulo.html">5장</a>의 II·ResMII·RecMII와 <code>s(v) − s(u) ≥ ℓ − d·II</code>, <a href="06-registers.html">6장</a>의 값의 수명(live range)</dd>
+        <dt>목표</dt><dd>타일 처리량 하한 II_tile을 계산하고(공유 자원은 demand를 더함), 데이터 준비 edge와 버퍼 재사용 edge를 구분하고, 버퍼 수 조건 B ≥ ⌈H/II⌉를 유도하며 그 가정을 말할 수 있다. 45·49·70 스케줄을 손으로 재구성한다.</dd>
+        <dt>범위 밖</dt><dd>DMA 지연이 흔들리는 경우와 완료 flag, 유한 명령 큐(<a href="09-async.html">9장</a>), 스케줄 검사기의 허점(<a href="11-validation.html">11장</a>), 실제 DMA의 fence·cache coherence 계약</dd>
+        <dt>toy</dt><dd><a href="../vliw_lab/accelerator.py"><code>vliw_lab/accelerator.py</code></a>, <code>python3 -m vliw_lab accelerator --mode static</code> (옵션 <code>--shared-dma</code>, <code>--buffers N</code>, <code>--drop-reuse</code>)</dd>
+      </dl>
+
+      <h2 id="numbers">네 개의 숫자</h2>
+      <p>이 장의 예제는 타일 k 하나를 네 작업으로 처리합니다. DMA가 입력 타일을 SRAM 버퍼에 싣고(load, L), tensor 엔진이 2×2 정수 행렬곱을 하고(T), vector 엔진이 bias 1을 더한 뒤 ReLU를 적용하고(V), DMA가 결과를 내보냅니다(store, S). 가중치 <code>[[2,1],[1,3]]</code>는 이미 tensor 엔진 안에 있다고 가정하므로 가중치를 싣는 DMA는 없습니다. 각 작업의 시간은 L=4, T=6, V=2, S=3 cycle입니다.</p>
+      <p>toy는 이 작업들을 실제로 실행해 결과 행렬을 독립적으로 유도한 닫힌 식과 비교합니다. 그래서 아래 숫자는 cycle 수만이 아니라 "그 순서로 실행해도 값이 맞았다"는 확인을 함께 담고 있습니다.</p>
+
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr><th>상황</th><th>명령</th><th class="num">완료 시간(cycle)</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>타일 1개</td><td>(계산) 4+6+2+3</td><td class="num">15</td></tr>
+            <tr><td>타일 6개, load·store 엔진 따로, 버퍼 2개</td><td><code>accelerator --mode static</code></td><td class="num">45</td></tr>
+            <tr><td>같은 조건, load와 store가 DMA 하나를 공유</td><td><code>accelerator --shared-dma</code></td><td class="num">49</td></tr>
+            <tr><td>버퍼 1개</td><td><code>accelerator --buffers 1</code></td><td class="num">70</td></tr>
+            <tr><td>버퍼 3개</td><td><code>accelerator --buffers 3</code></td><td class="num">45</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><span class="ev ev-toy">toy</span> 위 값은 모두 <code>python3 -m vliw_lab accelerator …</code>를 실행한 결과입니다. 수치 검사도 모두 통과합니다.</p>
+
+      <details class="predict">
+        <summary>먼저 계산해 보기: 여섯 타일을 하나씩 차례로 처리하면 몇 cycle인가? 45와의 차이는 어디로 사라졌는가?</summary>
+        <p>차례로 처리하면 6 × 15 = 90 cycle입니다. 45 = 15 + 5 × 6으로 쓸 수 있습니다. 첫 타일이 15 cycle 걸리고, 그 뒤로는 타일 하나가 6 cycle마다 끝납니다. 사라진 45 cycle은 타일 k+1의 load가 타일 k의 tensor와 겹치고, 타일 k의 vector·store가 타일 k+1의 tensor와 겹치면서 숨은 시간입니다.</p>
+      </details>
+
+      <p>45를 15 + 5 × 6으로 읽으면 질문이 세 개 생깁니다. 타일 하나가 늘 때마다 붙는 6은 어디서 오는가. DMA를 공유하면 이 증가분이 왜 7이 되고, 그런데도 전체는 15 + 5 × 7 = 50이 아니라 49인가. 버퍼가 하나면 증가분이 왜 11인가. 이 장은 세 증가분을 차례로 설명하고, 마지막에 이 계산이 5장의 modulo scheduling과 같은 식이라는 것을 보입니다.</p>
+
+      <h2 id="tasks">명령에서 작업으로: 엔진을 붙잡는 시간</h2>
+      <p>2장의 곱셈기는 latency가 3이지만 점유는 1 cycle이었습니다. 곱셈 하나를 발행한 다음 cycle에 다음 곱셈을 발행할 수 있고, 세 곱셈이 동시에 파이프라인 안에 있을 수 있습니다. 이 장의 엔진은 다르게 동작합니다. T0가 cycle 4에 시작하면 tensor 엔진은 cycle 10까지 T0만 처리합니다. T1은 cycle 10이 되어야 시작할 수 있습니다.</p>
+
+      <div class="callout def"><span class="label">정의 · 작업(task)과 엔진 점유</span>
+        <p>이 장에서 <strong>작업</strong>은 한 엔진을 시작부터 끝까지 붙잡는 큰 단위 연산입니다. 작업 하나의 점유 구간은 [시작, 시작 + 작업 시간)이고, 그동안 같은 엔진은 다른 작업을 시작하지 않습니다. 작업이 끝나면 <strong>완료 토큰(completion token)</strong>이 생기고, 그 작업의 쓰기는 모든 엔진에 보인다고 가정합니다.</p>
+      </div>
+      <p><span class="ev ev-src">소스</span> 이 가정은 toy의 계약 그대로입니다. <a href="../vliw_lab/accelerator.py"><code>accelerator.py</code></a>의 머리말은 "자원은 작업 전체 동안 붙잡히고, 버퍼는 완료 때까지 보수적으로 빌리며, token은 모든 엔진에 보이는 완료된 쓰기"라고 적습니다. 실제 tensor 엔진은 내부가 파이프라인이어서 앞 타일이 끝나기 전에 다음 타일의 입력을 받기 시작할 수도 있습니다. 그런 엔진은 점유가 작업 시간보다 짧은 다른 계약이고, 이 장 끝에서 그 가능성을 가설로 다룹니다.</p>
+
+      <h3>처리량 하한 II_tile</h3>
+      <p>여섯 타일을 처리하는 동안 tensor 엔진은 6 × 6 = 36 cycle 동안 바쁩니다. 타일 사이 간격의 평균이 6보다 작으면 이 일을 다 할 수 없습니다. 다른 엔진도 같은 방식으로 따지면 load 엔진은 타일당 4, vector는 2, store는 3 cycle을 씁니다. 정상 상태에서 새 타일을 시작하는 간격을 II_tile이라고 부르면 다음 하한이 나옵니다.</p>
+      <div class="math">II_tile ≥ max over 엔진 r ( 타일 하나가 r에서 쓰는 점유의 합 )
+독립 load/store 엔진:  max(LOAD 4, TENSOR 6, VECTOR 2, STORE 3) = 6
+공유 DMA 엔진:          max(DMA 4+3, TENSOR 6, VECTOR 2)      = 7</div>
+      <p><span class="ev ev-calc">계산</span> 공유 DMA에서는 L과 S가 같은 엔진을 쓰므로 타일 하나가 DMA를 4 + 3 = 7 cycle 붙잡습니다. 5장의 ResMII와 같은 계산이고, latency 대신 점유를 더한다는 점도 같습니다.</p>
+
+      <details class="predict">
+        <summary>먼저 계산해 보기: 공유 DMA에서 "작업 시간의 최댓값" max(4, 6, 2, 3) = 6을 하한으로 쓰면 무엇이 틀리는가?</summary>
+        <p>6은 하한으로는 참이지만 너무 약합니다. 같은 자원을 쓰는 작업은 시간을 나눠 가지므로 demand를 더해야 합니다. 타일 k의 S와 타일 k+2의 L이 DMA를 동시에 쓸 수 없다는 사실을 max는 보지 못합니다. 이 차이가 49를 설명하는 출발점입니다.</p>
+      </details>
+
+      <p>II_tile은 정상 상태의 평균 간격에 대한 하한입니다. 유한한 타일 수의 완료 시간에 대해서는 따로 하한을 세워야 합니다. 독립 엔진의 경우는 간단합니다. tensor 엔진이 해야 할 일 36 cycle은 L0가 끝나는 cycle 4보다 먼저 시작할 수 없고, 마지막 T가 끝난 뒤에도 V와 S에 2 + 3 = 5 cycle이 더 필요합니다.</p>
+      <div class="math">완료 시간 ≥ 4 + 6 × 6 + 2 + 3 = 45</div>
+      <p><span class="ev ev-calc">계산</span> toy의 45는 이 하한과 같으므로, 이 작업 그래프와 이 엔진 계약에서 45보다 빠른 스케줄은 없습니다. 공유 DMA의 49에 대해 같은 질문을 던지는 일은 뒤의 절에서 합니다.</p>
+
+      <h2 id="dissect-45">45 cycle 해부</h2>
+      <p>toy의 기본 실행 결과를 타일별로 다시 정리하면 다음과 같습니다. 칸의 숫자는 [시작, 끝)입니다.</p>
+      <div class="tbl-wrap">
+        <table class="sched">
+          <thead>
+            <tr><th>타일</th><th>L (LOAD)</th><th>T (TENSOR)</th><th>V (VECTOR)</th><th>S (STORE)</th><th>버퍼</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>0</td><td><span class="op ld">[0,4)</span></td><td><span class="op mul">[4,10)</span></td><td><span class="op add">[10,12)</span></td><td><span class="op st">[12,15)</span></td><td class="c">x0, y0</td></tr>
+            <tr><td>1</td><td><span class="op ld">[4,8)</span></td><td><span class="op mul">[10,16)</span></td><td><span class="op add">[16,18)</span></td><td><span class="op st">[18,21)</span></td><td class="c">x1, y1</td></tr>
+            <tr><td>2</td><td><span class="op ld">[10,14)</span></td><td><span class="op mul">[16,22)</span></td><td><span class="op add">[22,24)</span></td><td><span class="op st">[24,27)</span></td><td class="c">x0, y0</td></tr>
+            <tr><td>3</td><td><span class="op ld">[16,20)</span></td><td><span class="op mul">[22,28)</span></td><td><span class="op add">[28,30)</span></td><td><span class="op st">[30,33)</span></td><td class="c">x1, y1</td></tr>
+            <tr><td>4</td><td><span class="op ld">[22,26)</span></td><td><span class="op mul">[28,34)</span></td><td><span class="op add">[34,36)</span></td><td><span class="op st">[36,39)</span></td><td class="c">x0, y0</td></tr>
+            <tr><td>5</td><td><span class="op ld">[28,32)</span></td><td><span class="op mul">[34,40)</span></td><td><span class="op add">[40,42)</span></td><td><span class="op st">[42,45)</span></td><td class="c">x1, y1</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <figure>
+        <svg viewBox="0 0 724 250" role="img" aria-label="기본 45 cycle 스케줄의 엔진별 작업과 버퍼별 점유 구간">
+          <line x1="78" y1="8" x2="78" y2="216" stroke="var(--line)" stroke-width="1"/>
+          <text x="78" y="232" font-size="12" text-anchor="middle" fill="var(--ink-3)">0</text>
+          <line x1="148" y1="8" x2="148" y2="216" stroke="var(--line)" stroke-width="1"/>
+          <text x="148" y="232" font-size="12" text-anchor="middle" fill="var(--ink-3)">5</text>
+          <line x1="218" y1="8" x2="218" y2="216" stroke="var(--line)" stroke-width="1"/>
+          <text x="218" y="232" font-size="12" text-anchor="middle" fill="var(--ink-3)">10</text>
+          <line x1="288" y1="8" x2="288" y2="216" stroke="var(--line)" stroke-width="1"/>
+          <text x="288" y="232" font-size="12" text-anchor="middle" fill="var(--ink-3)">15</text>
+          <line x1="358" y1="8" x2="358" y2="216" stroke="var(--line)" stroke-width="1"/>
+          <text x="358" y="232" font-size="12" text-anchor="middle" fill="var(--ink-3)">20</text>
+          <line x1="428" y1="8" x2="428" y2="216" stroke="var(--line)" stroke-width="1"/>
+          <text x="428" y="232" font-size="12" text-anchor="middle" fill="var(--ink-3)">25</text>
+          <line x1="498" y1="8" x2="498" y2="216" stroke="var(--line)" stroke-width="1"/>
+          <text x="498" y="232" font-size="12" text-anchor="middle" fill="var(--ink-3)">30</text>
+          <line x1="568" y1="8" x2="568" y2="216" stroke="var(--line)" stroke-width="1"/>
+          <text x="568" y="232" font-size="12" text-anchor="middle" fill="var(--ink-3)">35</text>
+          <line x1="638" y1="8" x2="638" y2="216" stroke="var(--line)" stroke-width="1"/>
+          <text x="638" y="232" font-size="12" text-anchor="middle" fill="var(--ink-3)">40</text>
+          <line x1="708" y1="8" x2="708" y2="216" stroke="var(--line)" stroke-width="1"/>
+          <text x="708" y="232" font-size="12" text-anchor="middle" fill="var(--ink-3)">45</text>
+          <text x="393.0" y="248" font-size="12" text-anchor="middle" fill="var(--ink-3)">cycle</text>
+          <text x="70" y="25.0" font-size="12" text-anchor="end" fill="var(--ink)">LOAD</text>
+          <text x="70" y="51.0" font-size="12" text-anchor="end" fill="var(--ink)">TENSOR</text>
+          <text x="70" y="77.0" font-size="12" text-anchor="end" fill="var(--ink)">VECTOR</text>
+          <text x="70" y="103.0" font-size="12" text-anchor="end" fill="var(--ink)">STORE</text>
+          <text x="70" y="129.0" font-size="12" text-anchor="end" fill="var(--ink)">x0</text>
+          <text x="70" y="155.0" font-size="12" text-anchor="end" fill="var(--ink)">x1</text>
+          <text x="70" y="181.0" font-size="12" text-anchor="end" fill="var(--ink)">y0</text>
+          <text x="70" y="207.0" font-size="12" text-anchor="end" fill="var(--ink)">y1</text>
+          <rect x="79" y="11" width="54" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="106.0" y="25.0" font-size="12" text-anchor="middle" fill="var(--ink)">L0</text>
+          <rect x="135" y="37" width="82" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="176.0" y="51.0" font-size="12" text-anchor="middle" fill="var(--ink)">T0</text>
+          <rect x="219" y="63" width="26" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="232.0" y="77.0" font-size="12" text-anchor="middle" fill="var(--ink)">V0</text>
+          <rect x="247" y="89" width="40" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="267.0" y="103.0" font-size="12" text-anchor="middle" fill="var(--ink)">S0</text>
+          <rect x="135" y="11" width="54" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="162.0" y="25.0" font-size="12" text-anchor="middle" fill="var(--ink)">L1</text>
+          <rect x="219" y="37" width="82" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="260.0" y="51.0" font-size="12" text-anchor="middle" fill="var(--ink)">T1</text>
+          <rect x="303" y="63" width="26" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="316.0" y="77.0" font-size="12" text-anchor="middle" fill="var(--ink)">V1</text>
+          <rect x="331" y="89" width="40" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="351.0" y="103.0" font-size="12" text-anchor="middle" fill="var(--ink)">S1</text>
+          <rect x="219" y="11" width="54" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="246.0" y="25.0" font-size="12" text-anchor="middle" fill="var(--ink)">L2</text>
+          <rect x="303" y="37" width="82" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="344.0" y="51.0" font-size="12" text-anchor="middle" fill="var(--ink)">T2</text>
+          <rect x="387" y="63" width="26" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="400.0" y="77.0" font-size="12" text-anchor="middle" fill="var(--ink)">V2</text>
+          <rect x="415" y="89" width="40" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="435.0" y="103.0" font-size="12" text-anchor="middle" fill="var(--ink)">S2</text>
+          <rect x="303" y="11" width="54" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="330.0" y="25.0" font-size="12" text-anchor="middle" fill="var(--ink)">L3</text>
+          <rect x="387" y="37" width="82" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="428.0" y="51.0" font-size="12" text-anchor="middle" fill="var(--ink)">T3</text>
+          <rect x="471" y="63" width="26" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="484.0" y="77.0" font-size="12" text-anchor="middle" fill="var(--ink)">V3</text>
+          <rect x="499" y="89" width="40" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="519.0" y="103.0" font-size="12" text-anchor="middle" fill="var(--ink)">S3</text>
+          <rect x="387" y="11" width="54" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="414.0" y="25.0" font-size="12" text-anchor="middle" fill="var(--ink)">L4</text>
+          <rect x="471" y="37" width="82" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="512.0" y="51.0" font-size="12" text-anchor="middle" fill="var(--ink)">T4</text>
+          <rect x="555" y="63" width="26" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="568.0" y="77.0" font-size="12" text-anchor="middle" fill="var(--ink)">V4</text>
+          <rect x="583" y="89" width="40" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="603.0" y="103.0" font-size="12" text-anchor="middle" fill="var(--ink)">S4</text>
+          <rect x="471" y="11" width="54" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="498.0" y="25.0" font-size="12" text-anchor="middle" fill="var(--ink)">L5</text>
+          <rect x="555" y="37" width="82" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="596.0" y="51.0" font-size="12" text-anchor="middle" fill="var(--ink)">T5</text>
+          <rect x="639" y="63" width="26" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="652.0" y="77.0" font-size="12" text-anchor="middle" fill="var(--ink)">V5</text>
+          <rect x="667" y="89" width="40" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="687.0" y="103.0" font-size="12" text-anchor="middle" fill="var(--ink)">S5</text>
+          <rect x="79" y="115" width="138" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="148.0" y="129.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 0</text>
+          <rect x="135" y="167" width="152" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="211.0" y="181.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 0</text>
+          <rect x="135" y="141" width="166" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="218.0" y="155.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 1</text>
+          <rect x="219" y="193" width="152" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="295.0" y="207.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 1</text>
+          <rect x="219" y="115" width="166" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="302.0" y="129.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 2</text>
+          <rect x="303" y="167" width="152" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="379.0" y="181.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 2</text>
+          <rect x="303" y="141" width="166" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="386.0" y="155.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 3</text>
+          <rect x="387" y="193" width="152" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="463.0" y="207.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 3</text>
+          <rect x="387" y="115" width="166" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="470.0" y="129.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 4</text>
+          <rect x="471" y="167" width="152" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="547.0" y="181.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 4</text>
+          <rect x="471" y="141" width="166" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="554.0" y="155.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 5</text>
+          <rect x="555" y="193" width="152" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="631.0" y="207.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 5</text>
+        </svg>
+        <figcaption>그림 8.1 기본 스케줄(45 cycle). 위 네 줄은 엔진별 작업, 아래 네 줄은 버퍼별로 타일 하나의 값이 자리를 차지하는 구간입니다. x 버퍼는 L 시작부터 T 끝까지, y 버퍼는 T 시작부터 S 끝까지 잡힙니다. 마지막 막대는 cycle 45에서 끝납니다.</figcaption>
+      </figure>
+
+      <p>tensor 시작 시각은 4, 10, 16, 22, 28, 34입니다. T0는 L0가 끝난 cycle 4에 시작합니다. L1은 cycle 8에 끝났지만 tensor 엔진이 cycle 10까지 T0를 처리하므로 T1은 10에 시작합니다. 그 뒤로 tensor 엔진은 한 번도 쉬지 않습니다. 마지막 T5가 cycle 40에 끝나고, V5가 [40,42), S5가 [42,45)를 씁니다.</p>
+      <div class="math">45 = T0 시작 4 + tensor 일 6×6 + V 2 + S 3 = 15 + 5×6</div>
+      <p>load 쪽을 보면 간격이 일정하지 않습니다. L0는 0, L1은 4, L2는 10에 시작합니다. L2가 cycle 8이 아니라 10에 시작한 이유는 load 엔진이 바빠서가 아닙니다. load 엔진은 cycle 8에 비었습니다. L2는 x0 버퍼에 타일 2를 써야 하는데, T0가 cycle 10까지 x0의 타일 0을 읽고 있습니다. 이 기다림이 다음 절에서 이름을 붙일 버퍼 재사용 edge입니다. 그래서 "정상 상태의 tensor 시작 간격"과 "각 엔진의 발행 간격"은 서로 다른 양입니다. 앞의 것은 6으로 일정하고, load 발행 간격은 4, 6, 6, 6, 6입니다.</p>
+
+      <details class="predict">
+        <summary>먼저 계산해 보기: T2가 cycle 16에 시작하려면 세 조건이 필요하다. L2 완료, S0 완료(y0가 비어야 함), tensor 엔진이 빔. 각각 몇 cycle에 충족되는가? 어느 것이 T2를 붙잡고 있는가?</summary>
+        <p>L2는 14에 끝나고, S0는 15에 끝나고, tensor 엔진은 T1이 끝나는 16에 빕니다. T2를 붙잡는 것은 tensor 엔진이고, 나머지 두 조건에는 각각 2 cycle과 1 cycle의 여유가 있습니다. 여유가 1 cycle뿐인 S0 쪽이 뒤의 공유 DMA 절에서 문제가 됩니다.</p>
+      </details>
+
+      <div class="widget" data-widget="tiles"></div>
+      <div class="callout try"><span class="label">직접 해 보기</span>
+        <p>위 위젯은 기본값(타일 6, 버퍼 2)입니다. <strong>완료 시간</strong> 45, <strong>II_tile 하한</strong> 6을 확인하고, 엔진 줄과 버퍼 값 수명 줄을 그림 8.1과 맞춰 보세요. 검사 목록의 <strong>token 검사</strong>, <strong>엔진 충돌</strong>, <strong>구간 겹침 검사</strong>, <strong>값 수명 검사</strong>, <strong>수치 실행</strong>이 모두 통과해야 합니다. 그다음 <strong>작업 시간</strong>의 T를 3으로 줄여 하한을 내는 엔진이 바뀌는지 보세요.</p>
+      </div>
+
+      <h2 id="buffers">버퍼: 두 종류의 edge와 버퍼 수</h2>
+      <p>타일 사이의 겹침은 공짜가 아닙니다. T1이 x1을 읽는 동안 L2가 x0를 채우려면 입력 버퍼가 두 개 있어야 합니다. 버퍼가 B개이면 타일 k는 x(k mod B)와 y(k mod B)를 쓰고, 타일 k와 타일 k+B가 같은 자리를 씁니다. B = 2인 경우를 흔히 double buffering이라고 부릅니다.</p>
+
+      <h3>두 종류의 edge</h3>
+      <p>같은 자리를 나눠 쓰면 작업 사이에 두 종류의 순서 제약이 생깁니다. 하나는 값이 만들어진 뒤에 읽으라는 제약이고, 다른 하나는 앞 값을 다 읽은 뒤에 덮어쓰라는 제약입니다.</p>
+      <div class="callout def"><span class="label">정의 · 데이터 준비 의존(data-ready edge)과 버퍼 재사용 의존(buffer-reuse edge)</span>
+        <p><strong>데이터 준비 의존</strong>은 같은 타일 안의 L(k) → T(k) → V(k) → S(k)입니다. 소비자는 생산자가 끝나 값이 버퍼에 있을 때 시작합니다. 3장의 RAW에 해당합니다.</p>
+        <p><strong>버퍼 재사용 의존</strong>은 B만큼 떨어진 타일 사이의 T(k) → L(k+B)와 S(k) → T(k+B)입니다. L(k+B)는 T(k)가 x를 다 읽은 뒤에야 x를 덮어쓸 수 있고, T(k+B)는 S(k)가 y를 다 내보낸 뒤에야 y를 덮어쓸 수 있습니다. 버퍼 위의 WAR에 해당합니다.</p>
+      </div>
+
+      <figure>
+        <svg viewBox="0 0 710 255" role="img" aria-label="버퍼 2개일 때 타일 0, 1, 2의 데이터 준비 edge와 버퍼 재사용 edge">
+          <defs>
+            <marker id="ah8-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="var(--ink-2)"/>
+            </marker>
+            <marker id="ah8-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="var(--warn)"/>
+            </marker>
+          </defs>
+          <text x="10" y="41" font-size="12" fill="var(--ink)">타일 0 · x0 y0</text>
+          <text x="10" y="121" font-size="12" fill="var(--ink-3)">타일 1 · x1 y1</text>
+          <text x="10" y="201" font-size="12" fill="var(--ink)">타일 2 · x0 y0</text>
+          <g>
+            <rect x="105" y="20" width="70" height="32" rx="6" fill="var(--c-dma)" fill-opacity="0.25" stroke="var(--c-dma)"/>
+            <text x="140" y="41" font-size="13" text-anchor="middle" fill="var(--ink)">L0</text>
+            <rect x="225" y="20" width="70" height="32" rx="6" fill="var(--c-ten)" fill-opacity="0.25" stroke="var(--c-ten)"/>
+            <text x="260" y="41" font-size="13" text-anchor="middle" fill="var(--ink)">T0</text>
+            <rect x="345" y="20" width="70" height="32" rx="6" fill="var(--c-vec)" fill-opacity="0.25" stroke="var(--c-vec)"/>
+            <text x="380" y="41" font-size="13" text-anchor="middle" fill="var(--ink)">V0</text>
+            <rect x="465" y="20" width="70" height="32" rx="6" fill="var(--c-sto)" fill-opacity="0.25" stroke="var(--c-sto)"/>
+            <text x="500" y="41" font-size="13" text-anchor="middle" fill="var(--ink)">S0</text>
+            <line x1="175" y1="36" x2="223" y2="36" stroke="var(--ink-2)" stroke-width="1.5" marker-end="url(#ah8-ink)"/>
+            <line x1="295" y1="36" x2="343" y2="36" stroke="var(--ink-2)" stroke-width="1.5" marker-end="url(#ah8-ink)"/>
+            <line x1="415" y1="36" x2="463" y2="36" stroke="var(--ink-2)" stroke-width="1.5" marker-end="url(#ah8-ink)"/>
+          </g>
+          <g opacity="0.35">
+            <rect x="185" y="100" width="70" height="32" rx="6" fill="var(--c-dma)" fill-opacity="0.25" stroke="var(--c-dma)"/>
+            <text x="220" y="121" font-size="13" text-anchor="middle" fill="var(--ink)">L1</text>
+            <rect x="305" y="100" width="70" height="32" rx="6" fill="var(--c-ten)" fill-opacity="0.25" stroke="var(--c-ten)"/>
+            <text x="340" y="121" font-size="13" text-anchor="middle" fill="var(--ink)">T1</text>
+            <rect x="425" y="100" width="70" height="32" rx="6" fill="var(--c-vec)" fill-opacity="0.25" stroke="var(--c-vec)"/>
+            <text x="460" y="121" font-size="13" text-anchor="middle" fill="var(--ink)">V1</text>
+            <rect x="545" y="100" width="70" height="32" rx="6" fill="var(--c-sto)" fill-opacity="0.25" stroke="var(--c-sto)"/>
+            <text x="580" y="121" font-size="13" text-anchor="middle" fill="var(--ink)">S1</text>
+            <line x1="255" y1="116" x2="303" y2="116" stroke="var(--ink-2)" stroke-width="1.5" marker-end="url(#ah8-ink)"/>
+            <line x1="375" y1="116" x2="423" y2="116" stroke="var(--ink-2)" stroke-width="1.5" marker-end="url(#ah8-ink)"/>
+            <line x1="495" y1="116" x2="543" y2="116" stroke="var(--ink-2)" stroke-width="1.5" marker-end="url(#ah8-ink)"/>
+          </g>
+          <g>
+            <rect x="265" y="180" width="70" height="32" rx="6" fill="var(--c-dma)" fill-opacity="0.25" stroke="var(--c-dma)"/>
+            <text x="300" y="201" font-size="13" text-anchor="middle" fill="var(--ink)">L2</text>
+            <rect x="385" y="180" width="70" height="32" rx="6" fill="var(--c-ten)" fill-opacity="0.25" stroke="var(--c-ten)"/>
+            <text x="420" y="201" font-size="13" text-anchor="middle" fill="var(--ink)">T2</text>
+            <rect x="505" y="180" width="70" height="32" rx="6" fill="var(--c-vec)" fill-opacity="0.25" stroke="var(--c-vec)"/>
+            <text x="540" y="201" font-size="13" text-anchor="middle" fill="var(--ink)">V2</text>
+            <rect x="625" y="180" width="70" height="32" rx="6" fill="var(--c-sto)" fill-opacity="0.25" stroke="var(--c-sto)"/>
+            <text x="660" y="201" font-size="13" text-anchor="middle" fill="var(--ink)">S2</text>
+            <line x1="335" y1="196" x2="383" y2="196" stroke="var(--ink-2)" stroke-width="1.5" marker-end="url(#ah8-ink)"/>
+            <line x1="455" y1="196" x2="503" y2="196" stroke="var(--ink-2)" stroke-width="1.5" marker-end="url(#ah8-ink)"/>
+            <line x1="575" y1="196" x2="623" y2="196" stroke="var(--ink-2)" stroke-width="1.5" marker-end="url(#ah8-ink)"/>
+          </g>
+          <line x1="260" y1="52" x2="298" y2="178" stroke="var(--warn)" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#ah8-warn)"/>
+          <text x="276" y="84" font-size="12" fill="var(--warn)">x0</text>
+          <line x1="500" y1="52" x2="423" y2="178" stroke="var(--warn)" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#ah8-warn)"/>
+          <text x="492" y="84" font-size="12" fill="var(--warn)">y0</text>
+          <line x1="20" y1="238" x2="60" y2="238" stroke="var(--ink-2)" stroke-width="1.5" marker-end="url(#ah8-ink)"/>
+          <text x="68" y="242" font-size="12" fill="var(--ink)">데이터 준비 edge: 값이 준비됨</text>
+          <line x1="330" y1="238" x2="370" y2="238" stroke="var(--warn)" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#ah8-warn)"/>
+          <text x="378" y="242" font-size="12" fill="var(--ink)">버퍼 재사용 edge: 자리가 비었음</text>
+        </svg>
+        <figcaption>그림 8.2 B = 2일 때의 두 종류 edge. 타일 1은 다른 버퍼(x1, y1)를 쓰므로 타일 0과 타일 2 사이의 재사용 edge에 관여하지 않습니다. 타일 1과 타일 3 사이에도 같은 모양의 edge가 있습니다.</figcaption>
+      </figure>
+
+      <p>V는 y를 읽고 같은 y에 결과를 덮어씁니다(toy의 접근 모드 <code>rw</code>). 그래서 y 버퍼는 T 시작부터 S 끝까지 한 타일이 차지하고, 재사용 edge는 S(k)에서 출발합니다. 입력 쪽 edge는 T(k)에서, 출력 쪽 edge는 S(k)에서 출발한다는 비대칭이 과제 5의 함정입니다.</p>
+
+      <div class="callout warn"><span class="label">보수적 reader 구간</span>
+        <p>toy는 읽는 작업이 시작부터 끝까지 내내 버퍼를 읽을 수 있다고 가정합니다. 그래서 L(k+B)는 T(k)가 <em>끝난 뒤</em>에야 시작합니다. 실제 tensor 엔진이 입력을 처음 몇 cycle 안에 모두 내부로 가져간다면 이 가정은 버퍼를 필요보다 오래 붙잡습니다. 반대로 엔진이 마지막 cycle까지 입력을 다시 읽는다면 이 가정이 맞습니다. 어느 쪽인지는 하드웨어 계약이 정할 일이고, 스케줄러가 짐작할 일이 아닙니다.</p>
+      </div>
+
+      <p>재사용 edge를 빼면 무엇이 깨지는지 toy로 볼 수 있습니다. <code>--drop-reuse</code>는 재사용 edge를 일부러 지운 작업 그래프를 같은 실행기로 돌립니다. L2는 이제 T0를 기다리지 않으므로 load 엔진이 비는 cycle 8에 [8,12)로 시작하고, T0는 [4,10) 동안 같은 x0를 읽고 있습니다.</p>
+      <pre><code>$ python3 -m vliw_lab accelerator --drop-reuse
+REJECTED: buffer lifetime conflict T0, L2: [('x0', 'r', 'w')]</code></pre>
+      <p><span class="ev ev-toy">toy</span> 검사기는 두 작업의 실행 구간이 겹치고, 같은 버퍼 x0에 한쪽은 읽기(<code>r</code>), 다른 쪽은 쓰기(<code>w</code>)로 접근한다는 이유로 거부합니다. L2는 LOAD 엔진, T0는 TENSOR 엔진에 있으므로 엔진 충돌만 보는 검사는 이 문제를 보지 못합니다.</p>
+
+      <div class="widget" data-widget="tiles" data-reuse="0"></div>
+      <div class="callout try"><span class="label">직접 해 보기</span>
+        <p>이 위젯은 <strong>재사용 의존 포함</strong>을 끈 상태입니다. <strong>엔진 충돌</strong>은 통과하고 <strong>구간 겹침 검사</strong>가 x0 위의 T0와 L2를 잡는지 확인하세요. 같은 x0에서 T2와 L4도 겹치는지 Gantt에서 찾아보세요. toy는 첫 위반만 보고하지만 위젯은 위반한 작업을 모두 표시합니다. 위젯의 <strong>수치 실행</strong>은 ✓로 나옵니다. 위젯은 검사가 실패해도 수치 실행을 따로 돌리고, 피연산자를 작업 시작 시각에 읽기 때문에 이 타임라인에서는 값이 우연히 맞습니다. toy가 이 타임라인을 거부한다는 사실은 그 아래 "toy validate_timeline 전체 판정" 줄에 나옵니다. 값이 맞았다는 사실이 버퍼 사용이 안전하다는 뜻은 아닙니다. 실제 엔진이 작업 내내 입력을 읽는다면 L2의 쓰기가 T0의 읽기를 망가뜨립니다.</p>
+      </div>
+      <p>여기서 구간 겹침 검사가 이 경우를 잡은 것은 L2와 T0의 실행 구간이 우연히 겹쳤기 때문입니다. 실행 구간이 겹치지 않으면서 값을 덮어쓰는 경우도 있고, toy 검사기는 그 경우를 놓칩니다. 그 허점은 <a href="11-validation.html">11장</a>에서 재현합니다.</p>
+
+      <h3>버퍼가 하나면 70</h3>
+      <p>B = 1이면 재사용 edge가 T(k) → L(k+1)과 S(k) → T(k+1)이 됩니다. T(k)가 cycle t에 시작한다고 두고 다음 타일이 언제 시작할 수 있는지 따라가 봅니다.</p>
+      <div class="math">T(k)   [t,    t+6)
+V(k)   [t+6,  t+8)
+S(k)   [t+8,  t+11)        ← y0를 비우는 시각 t+11
+L(k+1) [t+6,  t+10)        ← T(k)가 x0를 다 읽은 뒤 시작
+T(k+1) 시작 = max(L(k+1) 끝 t+10, S(k) 끝 t+11, tensor 빔 t+6) = t+11</div>
+      <p>타일 사이 간격은 11 = 6 + 2 + 3이고, 붙잡는 쪽은 출력 버퍼입니다. 입력 쪽은 t+10에 준비되어 1 cycle의 여유가 있습니다. 첫 T0는 4에 시작하므로 T(k) = 4 + 11k, 즉 4, 15, 26, 37, 48, 59입니다.</p>
+      <div class="math">70 = T5 시작 59 + T 6 + V 2 + S 3 = 4 + 5×11 + 11</div>
+      <p><span class="ev ev-toy">toy</span> <code>accelerator --buffers 1</code>의 출력에서 T1~T5의 시작은 15, 26, 37, 48, 59이고 마지막 S5는 [67,70)입니다.</p>
+      <figure>
+        <svg viewBox="0 0 794 198" role="img" aria-label="버퍼 하나일 때 70 cycle 스케줄">
+          <line x1="78" y1="8" x2="78" y2="164" stroke="var(--line)" stroke-width="1"/>
+          <text x="78" y="180" font-size="12" text-anchor="middle" fill="var(--ink-3)">0</text>
+          <line x1="128" y1="8" x2="128" y2="164" stroke="var(--line)" stroke-width="1"/>
+          <text x="128" y="180" font-size="12" text-anchor="middle" fill="var(--ink-3)">5</text>
+          <line x1="178" y1="8" x2="178" y2="164" stroke="var(--line)" stroke-width="1"/>
+          <text x="178" y="180" font-size="12" text-anchor="middle" fill="var(--ink-3)">10</text>
+          <line x1="228" y1="8" x2="228" y2="164" stroke="var(--line)" stroke-width="1"/>
+          <text x="228" y="180" font-size="12" text-anchor="middle" fill="var(--ink-3)">15</text>
+          <line x1="278" y1="8" x2="278" y2="164" stroke="var(--line)" stroke-width="1"/>
+          <text x="278" y="180" font-size="12" text-anchor="middle" fill="var(--ink-3)">20</text>
+          <line x1="328" y1="8" x2="328" y2="164" stroke="var(--line)" stroke-width="1"/>
+          <text x="328" y="180" font-size="12" text-anchor="middle" fill="var(--ink-3)">25</text>
+          <line x1="378" y1="8" x2="378" y2="164" stroke="var(--line)" stroke-width="1"/>
+          <text x="378" y="180" font-size="12" text-anchor="middle" fill="var(--ink-3)">30</text>
+          <line x1="428" y1="8" x2="428" y2="164" stroke="var(--line)" stroke-width="1"/>
+          <text x="428" y="180" font-size="12" text-anchor="middle" fill="var(--ink-3)">35</text>
+          <line x1="478" y1="8" x2="478" y2="164" stroke="var(--line)" stroke-width="1"/>
+          <text x="478" y="180" font-size="12" text-anchor="middle" fill="var(--ink-3)">40</text>
+          <line x1="528" y1="8" x2="528" y2="164" stroke="var(--line)" stroke-width="1"/>
+          <text x="528" y="180" font-size="12" text-anchor="middle" fill="var(--ink-3)">45</text>
+          <line x1="578" y1="8" x2="578" y2="164" stroke="var(--line)" stroke-width="1"/>
+          <text x="578" y="180" font-size="12" text-anchor="middle" fill="var(--ink-3)">50</text>
+          <line x1="628" y1="8" x2="628" y2="164" stroke="var(--line)" stroke-width="1"/>
+          <text x="628" y="180" font-size="12" text-anchor="middle" fill="var(--ink-3)">55</text>
+          <line x1="678" y1="8" x2="678" y2="164" stroke="var(--line)" stroke-width="1"/>
+          <text x="678" y="180" font-size="12" text-anchor="middle" fill="var(--ink-3)">60</text>
+          <line x1="728" y1="8" x2="728" y2="164" stroke="var(--line)" stroke-width="1"/>
+          <text x="728" y="180" font-size="12" text-anchor="middle" fill="var(--ink-3)">65</text>
+          <line x1="778" y1="8" x2="778" y2="164" stroke="var(--line)" stroke-width="1"/>
+          <text x="778" y="180" font-size="12" text-anchor="middle" fill="var(--ink-3)">70</text>
+          <text x="428.0" y="196" font-size="12" text-anchor="middle" fill="var(--ink-3)">cycle</text>
+          <text x="70" y="25.0" font-size="12" text-anchor="end" fill="var(--ink)">LOAD</text>
+          <text x="70" y="51.0" font-size="12" text-anchor="end" fill="var(--ink)">TENSOR</text>
+          <text x="70" y="77.0" font-size="12" text-anchor="end" fill="var(--ink)">VECTOR</text>
+          <text x="70" y="103.0" font-size="12" text-anchor="end" fill="var(--ink)">STORE</text>
+          <text x="70" y="129.0" font-size="12" text-anchor="end" fill="var(--ink)">x0</text>
+          <text x="70" y="155.0" font-size="12" text-anchor="end" fill="var(--ink)">y0</text>
+          <rect x="79" y="11" width="38" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="98.0" y="25.0" font-size="12" text-anchor="middle" fill="var(--ink)">L0</text>
+          <rect x="119" y="37" width="58" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="148.0" y="51.0" font-size="12" text-anchor="middle" fill="var(--ink)">T0</text>
+          <rect x="179" y="63" width="18" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="188.0" y="77.0" font-size="12" text-anchor="middle" fill="var(--ink)">V0</text>
+          <rect x="199" y="89" width="28" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="213.0" y="103.0" font-size="12" text-anchor="middle" fill="var(--ink)">S0</text>
+          <rect x="179" y="11" width="38" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="198.0" y="25.0" font-size="12" text-anchor="middle" fill="var(--ink)">L1</text>
+          <rect x="229" y="37" width="58" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="258.0" y="51.0" font-size="12" text-anchor="middle" fill="var(--ink)">T1</text>
+          <rect x="289" y="63" width="18" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="298.0" y="77.0" font-size="12" text-anchor="middle" fill="var(--ink)">V1</text>
+          <rect x="309" y="89" width="28" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="323.0" y="103.0" font-size="12" text-anchor="middle" fill="var(--ink)">S1</text>
+          <rect x="289" y="11" width="38" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="308.0" y="25.0" font-size="12" text-anchor="middle" fill="var(--ink)">L2</text>
+          <rect x="339" y="37" width="58" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="368.0" y="51.0" font-size="12" text-anchor="middle" fill="var(--ink)">T2</text>
+          <rect x="399" y="63" width="18" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="408.0" y="77.0" font-size="12" text-anchor="middle" fill="var(--ink)">V2</text>
+          <rect x="419" y="89" width="28" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="433.0" y="103.0" font-size="12" text-anchor="middle" fill="var(--ink)">S2</text>
+          <rect x="399" y="11" width="38" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="418.0" y="25.0" font-size="12" text-anchor="middle" fill="var(--ink)">L3</text>
+          <rect x="449" y="37" width="58" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="478.0" y="51.0" font-size="12" text-anchor="middle" fill="var(--ink)">T3</text>
+          <rect x="509" y="63" width="18" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="518.0" y="77.0" font-size="12" text-anchor="middle" fill="var(--ink)">V3</text>
+          <rect x="529" y="89" width="28" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="543.0" y="103.0" font-size="12" text-anchor="middle" fill="var(--ink)">S3</text>
+          <rect x="509" y="11" width="38" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="528.0" y="25.0" font-size="12" text-anchor="middle" fill="var(--ink)">L4</text>
+          <rect x="559" y="37" width="58" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="588.0" y="51.0" font-size="12" text-anchor="middle" fill="var(--ink)">T4</text>
+          <rect x="619" y="63" width="18" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="628.0" y="77.0" font-size="12" text-anchor="middle" fill="var(--ink)">V4</text>
+          <rect x="639" y="89" width="28" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="653.0" y="103.0" font-size="12" text-anchor="middle" fill="var(--ink)">S4</text>
+          <rect x="619" y="11" width="38" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="638.0" y="25.0" font-size="12" text-anchor="middle" fill="var(--ink)">L5</text>
+          <rect x="669" y="37" width="58" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="698.0" y="51.0" font-size="12" text-anchor="middle" fill="var(--ink)">T5</text>
+          <rect x="729" y="63" width="18" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="738.0" y="77.0" font-size="12" text-anchor="middle" fill="var(--ink)">V5</text>
+          <rect x="749" y="89" width="28" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="763.0" y="103.0" font-size="12" text-anchor="middle" fill="var(--ink)">S5</text>
+          <rect x="79" y="115" width="98" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="128.0" y="129.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 0</text>
+          <rect x="119" y="141" width="108" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="173.0" y="155.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 0</text>
+          <rect x="179" y="115" width="108" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="233.0" y="129.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 1</text>
+          <rect x="229" y="141" width="108" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="283.0" y="155.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 1</text>
+          <rect x="289" y="115" width="108" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="343.0" y="129.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 2</text>
+          <rect x="339" y="141" width="108" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="393.0" y="155.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 2</text>
+          <rect x="399" y="115" width="108" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="453.0" y="129.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 3</text>
+          <rect x="449" y="141" width="108" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="503.0" y="155.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 3</text>
+          <rect x="509" y="115" width="108" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="563.0" y="129.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 4</text>
+          <rect x="559" y="141" width="108" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="613.0" y="155.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 4</text>
+          <rect x="619" y="115" width="108" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="673.0" y="129.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 5</text>
+          <rect x="669" y="141" width="108" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="723.0" y="155.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 5</text>
+        </svg>
+        <figcaption>그림 8.3 버퍼 1개(70 cycle). y0 줄을 보면 한 타일의 값이 T 시작부터 S 끝까지 11 cycle 동안 자리를 차지하고, 다음 타일은 그 뒤에야 들어옵니다. tensor 엔진은 11 cycle 중 6 cycle만 일합니다.</figcaption>
+      </figure>
+
+      <h3>버퍼가 셋이면 45</h3>
+      <p>B = 3이면 결과는 다시 45이고 tensor 시작도 4, 10, 16, 22, 28, 34로 같습니다. 바뀐 것은 load입니다. <code>--buffers 3</code> 출력에서 L2는 [8,12)로 L1 직후에 시작합니다. x2는 비어 있으므로 기다릴 이유가 없습니다. 세 번째 버퍼는 load를 더 앞서 내보내게 해 주지만, tensor 엔진이 하한 6에 이미 걸려 있으므로 처리량을 올리지 못합니다. 이 여유는 9장에서 DMA 지연이 흔들릴 때 의미가 생깁니다.</p>
+
+      <h3>버퍼 수 조건 B ≥ ⌈H/II⌉</h3>
+      <p>버퍼가 몇 개 필요한지 미리 계산할 수 있습니다. 먼저 한 타일이 버퍼를 붙잡는 시간을 정의합니다.</p>
+      <div class="callout def"><span class="label">정의 · 보유 시간(hold time) H</span>
+        <p>타일 하나의 값이 버퍼를 차지하는 시간입니다. 그 버퍼에 쓰기 시작한 시각부터 마지막으로 읽기를 마친 시각까지를 잽니다. 입력 버퍼는 L 시작 → T 끝, 출력 버퍼는 T 시작 → S 끝입니다. 6장에서 레지스터 값의 수명이라고 부른 것과 같은 양을 버퍼에 대해 잰 것입니다.</p>
+      </div>
+      <p>각 작업이 앞 작업 직후에 시작한다면 입력의 H는 4 + 6 = 10이고, 출력의 H는 6 + 2 + 3 = 11입니다. 이제 다음을 <strong>가정</strong>합니다. 모든 타일이 같은 모양의 구간을 정확히 II 간격으로 반복합니다. 타일 k의 값은 [a + k·II, a + k·II + H)를 차지합니다. 버퍼를 k mod B로 돌려 쓰면 타일 k와 k+B가 같은 자리를 쓰므로, 뒤 타일의 구간이 앞 타일의 구간이 끝난 뒤에 시작해야 합니다.</p>
+      <div class="math">a + (k+B)·II ≥ a + k·II + H
+⇔ B·II ≥ H
+⇔ B ≥ ⌈H / II⌉          (B는 정수)</div>
+      <p><span class="ev ev-calc">계산</span> II = 6이면 입력은 ⌈10/6⌉ = 2, 출력은 ⌈11/6⌉ = 2이므로 B = 2로 충분합니다. 반대로 B = 1을 고정하면 II ≥ H여야 하므로 II ≥ max(10, 11) = 11이 되고, 이것이 70 스케줄의 간격 11입니다. B = 3이면 II ≥ ⌈11/3⌉ = 4인데 tensor 하한 6이 더 크므로 간격은 6에 머뭅니다. 세 실험 결과가 모두 이 식 하나로 설명됩니다.</p>
+
+      <p>toy 스케줄에서 실제 보유 시간을 재면 한 가지가 더 보입니다. 기본 45 스케줄에서 x 버퍼의 보유 시간은 타일 0이 10, 타일 1~5가 12입니다. 타일 1은 L1이 재사용 edge 없이 cycle 4에 시작했지만 T1이 tensor 엔진을 기다려 10에 시작했기 때문입니다. 타일 2~5는 toy가 load를 재사용 edge가 허락하는 가장 이른 시각에 내보내기 때문입니다. L(k+2)는 T(k)가 끝나자마자 시작하고, T(k+2)는 그보다 6 cycle 뒤에 시작합니다. 보유 시간은 12 = B·II가 되어 버퍼가 한순간도 비지 않습니다. 늘어난 2 cycle은 L이 일찍 끝나 데이터가 T를 기다리는 여유이고, 필요한 B를 바꾸지 않습니다. y 버퍼는 여섯 타일 모두 11입니다.</p>
+
+      <div class="callout warn"><span class="label">이 식이 맞지 않는 곳</span>
+        <p>B ≥ ⌈H/II⌉는 "모든 타일이 같은 H를 같은 간격 II로 반복한다"는 가정에서만 유도됩니다. 다음 경우에는 이 가정이 깨집니다.</p>
+        <ul>
+          <li>지연이 타일마다 다를 때: DMA 지연이 흔들리면 H가 타일마다 달라집니다(<a href="09-async.html">9장</a>).</li>
+          <li>스케줄이 B에 따라 바뀔 때: <code>--buffers 3</code>에서 x 버퍼의 보유 시간은 10, 12, 14, 16, 18, 18로 늘어납니다. load가 앞서 나가면 H가 커집니다. H를 정하려면 스케줄이 필요하고 스케줄은 B에 따라 달라집니다.</li>
+          <li>타일 크기나 작업 시간이 섞일 때, 버퍼를 k mod B가 아닌 방식으로 배정할 때, 첫 타일과 마지막 타일처럼 정상 상태가 아닐 때.</li>
+        </ul>
+        <p>이런 경우에는 실제 스케줄의 보유 구간을 모두 그려 같은 자리에 배정된 구간이 겹치지 않는지 검사해야 합니다. 6장의 interval 할당을 버퍼에 적용하는 일입니다.</p>
+      </div>
+
+      <details class="predict">
+        <summary>먼저 계산해 보기: 공유 DMA의 49 스케줄은 정상 상태 간격이 7이고, 측정한 보유 시간은 입력 최대 13, 출력 최대 14다. B = 2로 충분한가?</summary>
+        <p>⌈13/7⌉ = 2, ⌈14/7⌉ = 2이므로 B = 2로 충분합니다. 공유 DMA에서는 S가 DMA를 기다리느라 출력 보유 시간이 11에서 14까지 늘어나지만, 간격도 7로 늘었으므로 버퍼 수는 그대로입니다. (보유 시간은 toy 타임라인에서 L 시작 → T 끝, T 시작 → S 끝을 직접 잰 값입니다.)</p>
+      </details>
+
+      <div class="widget" data-widget="tiles" data-buffers="1"></div>
+      <div class="callout try"><span class="label">직접 해 보기</span>
+        <p><strong>버퍼 수</strong> 1에서 완료 시간 70과 <strong>텐서 시작 간격</strong> 11을 확인하세요. <strong>버퍼 수</strong>를 2, 3으로 올리며 간격이 6에서 더 줄지 않는 것을 보고, <strong>작업 시간</strong>의 V를 4로 늘린 뒤 버퍼 1개의 간격을 먼저 계산하고 확인해 보세요.</p>
+      </div>
+
+      <h2 id="shared-dma">DMA를 함께 쓰면: 49와 51</h2>
+      <p>이제 load와 store가 같은 DMA 엔진을 쓰게 합니다. 하한은 7로 올라갑니다. toy 결과의 앞부분은 다음과 같습니다.</p>
+      <pre><code>$ python3 -m vliw_lab accelerator --shared-dma
+makespan=49 cycles
+L0   DMA    [  0,  4) after=-
+L1   DMA    [  4,  8) after=-
+T0   TENSOR [  4, 10) after=L0
+L2   DMA    [ 10, 14) after=T0
+T1   TENSOR [ 10, 16) after=L1
+V0   VECTOR [ 10, 12) after=T0
+S0   DMA    [ 14, 17) after=V0
+V1   VECTOR [ 16, 18) after=T1
+L3   DMA    [ 17, 21) after=T1
+T2   TENSOR [ 17, 23) after=L2,S0
+…</code></pre>
+      <p>cycle 10을 자세히 봅니다. T0가 끝나면서 세 작업이 동시에 시작할 수 있게 됩니다. V0(vector), T1(tensor, 데이터는 L1이 끝난 8부터 준비되어 있었고 엔진이 이제 빔), L2(DMA, x0가 비었음)입니다. 세 엔진이 모두 비어 있으므로 셋 다 시작합니다. 그래서 L2가 DMA를 [10,14) 동안 잡습니다. cycle 12에 V0가 끝나 S0가 준비되지만 DMA는 14까지 바쁩니다. S0는 [14,17)로 밀리고, y0는 17에야 비워집니다. T2는 L2(14)와 S0(17)를 기다려 17에 시작합니다. tensor 엔진은 16에 비었으므로 1 cycle을 잃었습니다.</p>
+      <p><span class="ev ev-src">소스</span> toy의 <code>token_schedule()</code>은 준비된 작업을 소스 순서(L0, T0, V0, S0, L1, …)대로 훑어 엔진이 비어 있으면 바로 시작시킵니다. cycle 10에는 S0가 아직 준비되지 않았으므로 L2가 DMA를 가져간 것은 순서 규칙 때문이 아니라 그 시각에 준비된 DMA 작업이 L2뿐이었기 때문입니다.</p>
+
+      <p>그렇다면 L2를 S0 뒤로 미뤘다면 어땠을까요. DMA를 cycle 10~12 동안 비워 두고 S0를 먼저 보내는 한 지점만 바꿔 봅니다.</p>
+      <figure>
+        <svg viewBox="0 0 694 162" role="img" aria-label="공유 DMA, toy 순서: L2가 먼저">
+          <line x1="78" y1="24" x2="78" y2="128" stroke="var(--line)" stroke-width="1"/>
+          <text x="78" y="144" font-size="12" text-anchor="middle" fill="var(--ink-3)">0</text>
+          <line x1="178" y1="24" x2="178" y2="128" stroke="var(--line)" stroke-width="1"/>
+          <text x="178" y="144" font-size="12" text-anchor="middle" fill="var(--ink-3)">5</text>
+          <line x1="278" y1="24" x2="278" y2="128" stroke="var(--line)" stroke-width="1"/>
+          <text x="278" y="144" font-size="12" text-anchor="middle" fill="var(--ink-3)">10</text>
+          <line x1="378" y1="24" x2="378" y2="128" stroke="var(--line)" stroke-width="1"/>
+          <text x="378" y="144" font-size="12" text-anchor="middle" fill="var(--ink-3)">15</text>
+          <line x1="478" y1="24" x2="478" y2="128" stroke="var(--line)" stroke-width="1"/>
+          <text x="478" y="144" font-size="12" text-anchor="middle" fill="var(--ink-3)">20</text>
+          <line x1="578" y1="24" x2="578" y2="128" stroke="var(--line)" stroke-width="1"/>
+          <text x="578" y="144" font-size="12" text-anchor="middle" fill="var(--ink-3)">25</text>
+          <line x1="678" y1="24" x2="678" y2="128" stroke="var(--line)" stroke-width="1"/>
+          <text x="678" y="144" font-size="12" text-anchor="middle" fill="var(--ink-3)">30</text>
+          <text x="378.0" y="160" font-size="12" text-anchor="middle" fill="var(--ink-3)">cycle</text>
+          <text x="70" y="41.0" font-size="12" text-anchor="end" fill="var(--ink)">DMA</text>
+          <text x="70" y="67.0" font-size="12" text-anchor="end" fill="var(--ink)">TENSOR</text>
+          <text x="70" y="93.0" font-size="12" text-anchor="end" fill="var(--ink)">VECTOR</text>
+          <text x="70" y="119.0" font-size="12" text-anchor="end" fill="var(--ink)">y0</text>
+          <rect x="79" y="27" width="78" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="118.0" y="41.0" font-size="12" text-anchor="middle" fill="var(--ink)">L0</text>
+          <rect x="159" y="53" width="118" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="218.0" y="67.0" font-size="12" text-anchor="middle" fill="var(--ink)">T0</text>
+          <rect x="279" y="79" width="38" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="298.0" y="93.0" font-size="12" text-anchor="middle" fill="var(--ink)">V0</text>
+          <rect x="359" y="27" width="58" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="388.0" y="41.0" font-size="12" text-anchor="middle" fill="var(--ink)">S0</text>
+          <rect x="159" y="27" width="78" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="198.0" y="41.0" font-size="12" text-anchor="middle" fill="var(--ink)">L1</text>
+          <rect x="279" y="53" width="118" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="338.0" y="67.0" font-size="12" text-anchor="middle" fill="var(--ink)">T1</text>
+          <rect x="399" y="79" width="38" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="418.0" y="93.0" font-size="12" text-anchor="middle" fill="var(--ink)">V1</text>
+          <rect x="499" y="27" width="58" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="528.0" y="41.0" font-size="12" text-anchor="middle" fill="var(--ink)">S1</text>
+          <rect x="279" y="27" width="78" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="318.0" y="41.0" font-size="12" text-anchor="middle" fill="var(--ink)">L2</text>
+          <rect x="419" y="53" width="118" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="478.0" y="67.0" font-size="12" text-anchor="middle" fill="var(--ink)">T2</text>
+          <rect x="539" y="79" width="38" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="558.0" y="93.0" font-size="12" text-anchor="middle" fill="var(--ink)">V2</text>
+          <rect x="639" y="27" width="38" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="658.0" y="41.0" font-size="12" text-anchor="middle" fill="var(--ink)">S2</text>
+          <rect x="419" y="27" width="78" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="458.0" y="41.0" font-size="12" text-anchor="middle" fill="var(--ink)">L3</text>
+          <rect x="559" y="53" width="118" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="618.0" y="67.0" font-size="12" text-anchor="middle" fill="var(--ink)">T3</text>
+          <rect x="559" y="27" width="78" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="598.0" y="41.0" font-size="12" text-anchor="middle" fill="var(--ink)">L4</text>
+          <rect x="159" y="105" width="258" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="288.0" y="119.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 0</text>
+          <rect x="419" y="105" width="258" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="548.0" y="119.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 2</text>
+          <line x1="278" y1="24" x2="278" y2="128" stroke="var(--warn)" stroke-width="1.5" stroke-dasharray="4 3"/>
+          <text x="281" y="16" font-size="12" fill="var(--warn)">t=10</text>
+        </svg>
+        <svg viewBox="0 0 694 162" role="img" aria-label="공유 DMA, S0를 먼저 보낸 경우">
+          <line x1="78" y1="24" x2="78" y2="128" stroke="var(--line)" stroke-width="1"/>
+          <text x="78" y="144" font-size="12" text-anchor="middle" fill="var(--ink-3)">0</text>
+          <line x1="178" y1="24" x2="178" y2="128" stroke="var(--line)" stroke-width="1"/>
+          <text x="178" y="144" font-size="12" text-anchor="middle" fill="var(--ink-3)">5</text>
+          <line x1="278" y1="24" x2="278" y2="128" stroke="var(--line)" stroke-width="1"/>
+          <text x="278" y="144" font-size="12" text-anchor="middle" fill="var(--ink-3)">10</text>
+          <line x1="378" y1="24" x2="378" y2="128" stroke="var(--line)" stroke-width="1"/>
+          <text x="378" y="144" font-size="12" text-anchor="middle" fill="var(--ink-3)">15</text>
+          <line x1="478" y1="24" x2="478" y2="128" stroke="var(--line)" stroke-width="1"/>
+          <text x="478" y="144" font-size="12" text-anchor="middle" fill="var(--ink-3)">20</text>
+          <line x1="578" y1="24" x2="578" y2="128" stroke="var(--line)" stroke-width="1"/>
+          <text x="578" y="144" font-size="12" text-anchor="middle" fill="var(--ink-3)">25</text>
+          <line x1="678" y1="24" x2="678" y2="128" stroke="var(--line)" stroke-width="1"/>
+          <text x="678" y="144" font-size="12" text-anchor="middle" fill="var(--ink-3)">30</text>
+          <text x="378.0" y="160" font-size="12" text-anchor="middle" fill="var(--ink-3)">cycle</text>
+          <text x="70" y="41.0" font-size="12" text-anchor="end" fill="var(--ink)">DMA</text>
+          <text x="70" y="67.0" font-size="12" text-anchor="end" fill="var(--ink)">TENSOR</text>
+          <text x="70" y="93.0" font-size="12" text-anchor="end" fill="var(--ink)">VECTOR</text>
+          <text x="70" y="119.0" font-size="12" text-anchor="end" fill="var(--ink)">y0</text>
+          <rect x="79" y="27" width="78" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="118.0" y="41.0" font-size="12" text-anchor="middle" fill="var(--ink)">L0</text>
+          <rect x="159" y="53" width="118" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="218.0" y="67.0" font-size="12" text-anchor="middle" fill="var(--ink)">T0</text>
+          <rect x="279" y="79" width="38" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="298.0" y="93.0" font-size="12" text-anchor="middle" fill="var(--ink)">V0</text>
+          <rect x="319" y="27" width="58" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="348.0" y="41.0" font-size="12" text-anchor="middle" fill="var(--ink)">S0</text>
+          <rect x="159" y="27" width="78" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="198.0" y="41.0" font-size="12" text-anchor="middle" fill="var(--ink)">L1</text>
+          <rect x="279" y="53" width="118" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="338.0" y="67.0" font-size="12" text-anchor="middle" fill="var(--ink)">T1</text>
+          <rect x="399" y="79" width="38" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="418.0" y="93.0" font-size="12" text-anchor="middle" fill="var(--ink)">V1</text>
+          <rect x="459" y="27" width="58" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="488.0" y="41.0" font-size="12" text-anchor="middle" fill="var(--ink)">S1</text>
+          <rect x="379" y="27" width="78" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="418.0" y="41.0" font-size="12" text-anchor="middle" fill="var(--ink)">L2</text>
+          <rect x="459" y="53" width="118" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="518.0" y="67.0" font-size="12" text-anchor="middle" fill="var(--ink)">T2</text>
+          <rect x="579" y="79" width="38" height="20" rx="3" fill="var(--c-vec)" fill-opacity="0.30" stroke="var(--c-vec)" stroke-width="1.5"/>
+          <text x="598.0" y="93.0" font-size="12" text-anchor="middle" fill="var(--ink)">V2</text>
+          <rect x="519" y="27" width="78" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="558.0" y="41.0" font-size="12" text-anchor="middle" fill="var(--ink)">L3</text>
+          <rect x="599" y="53" width="78" height="20" rx="3" fill="var(--c-ten)" fill-opacity="0.30" stroke="var(--c-ten)" stroke-width="1.5"/>
+          <text x="638.0" y="67.0" font-size="12" text-anchor="middle" fill="var(--ink)">T3</text>
+          <rect x="599" y="27" width="78" height="20" rx="3" fill="var(--c-dma)" fill-opacity="0.30" stroke="var(--c-dma)" stroke-width="1.5"/>
+          <text x="638.0" y="41.0" font-size="12" text-anchor="middle" fill="var(--ink)">L4</text>
+          <rect x="159" y="105" width="218" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="268.0" y="119.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 0</text>
+          <rect x="459" y="105" width="218" height="20" rx="3" fill="var(--c-sto)" fill-opacity="0.30" stroke="var(--c-sto)" stroke-width="1.5"/>
+          <text x="568.0" y="119.0" font-size="12" text-anchor="middle" fill="var(--ink)">타일 2</text>
+          <line x1="278" y1="24" x2="278" y2="128" stroke="var(--warn)" stroke-width="1.5" stroke-dasharray="4 3"/>
+          <text x="281" y="16" font-size="12" fill="var(--warn)">t=10</text>
+        </svg>
+        <figcaption>그림 8.4 공유 DMA의 처음 30 cycle. 위: toy 순서(L2 먼저), T2 시작 17, 전체 49. 아래: S0를 먼저 보낸 경우, T2 시작 19, 전체 51. y0 줄은 타일 0과 타일 2의 출력 값이 y0를 차지하는 구간입니다.</figcaption>
+      </figure>
+      <div class="math">toy 순서:  L2 [10,14)  S0 [14,17)  T2 시작 = max(14, 17, 16) = 17  → 전체 49
+S0 먼저:   S0 [12,15)  L2 [15,19)  T2 시작 = max(19, 15, 16) = 19  → 전체 51</div>
+      <p><span class="ev ev-toy">toy</span> S0를 먼저 보내면 출력 쪽 y0는 2 cycle 일찍(17 → 15) 비지만, 입력 쪽 x0의 타일 2는 5 cycle 늦게(14 → 19) 준비됩니다. T2는 2 cycle 늦은 19에 시작하고, tensor 엔진은 16에 빈 뒤 3 cycle을 놉니다. 결과 타임라인은 원래 작업 그래프의 검사와 수치 실행을 그대로 통과하며 전체는 51 cycle입니다. 공유 DMA에서는 입력을 준비하는 L과 출력 버퍼를 비우는 S가 같은 시간을 두고 다툽니다. 한쪽만 앞당기는 규칙은 다른 쪽을 늦출 수 있으므로 둘을 함께 보아야 합니다.</p>
+      <div class="callout try"><span class="label">직접 해 보기 · 51 재현</span>
+        <p>vliw-lab 루트에서 L2에 "S0 완료를 기다림"이라는 인위적 edge 하나를 더해 같은 실행기로 돌립니다.</p>
+        <pre><code>python3 -c "
+from dataclasses import replace
+from vliw_lab.accelerator import tile_tasks, token_schedule, format_timeline, check_tiles
+orig = tile_tasks(shared_dma=True)
+ts = tuple(replace(t, deps=t.deps + ('S0',)) if t.id == 'L2' else t for t in orig)
+tl = token_schedule(ts)
+print(format_timeline(ts, tl)); check_tiles(orig, tl); print('원래 그래프 검사 PASS')"</code></pre>
+      </div>
+
+      <details class="predict">
+        <summary>먼저 계산해 보기: II_tile = 7이면 15 + 5 × 7 = 50이 완료 시간의 하한처럼 보인다. 그런데 toy는 49를 냈다. 50은 왜 하한이 아닌가? 그리고 49보다 빠른 스케줄이 있는가?</summary>
+        <p>II_tile = 7은 정상 상태의 평균 간격에 대한 하한입니다. 처음 두 타일 사이에는 DMA가 아직 store를 하지 않으므로 T0 → T1 간격이 6으로 끝납니다(tensor 시작 4, 10, 17, 24, 31, 38). 그래서 15 + 5 × 7은 하한이 아닙니다.</p>
+        <p>49보다 빠른 스케줄은 이 작업 그래프에서 없습니다. τ를 마지막으로 시작하는 tensor 작업 T_j의 시작 시각이라고 합시다.</p>
+        <ol>
+          <li>j는 4 또는 5입니다. j ≤ 3이면 T(j+2)가 재사용 edge S(j) → T(j+2) 때문에 T_j가 끝난 뒤에 시작해야 하므로 T_j가 마지막일 수 없습니다.</li>
+          <li>τ 전에 DMA가 끝내야 하는 일: load 6개(모든 T가 τ까지 시작했으므로) 24 cycle, 그리고 재사용 edge S(i) → T(i+2) 때문에 S0~S3 12 cycle. 합 36 cycle입니다.</li>
+          <li>[0, 10) 동안 DMA가 할 수 있는 일은 L0와 L1뿐입니다. L2·L3는 T0나 T1이 끝나야(cycle 10 이후), L4·L5는 그보다 더 늦게 시작할 수 있고, store는 빨라야 cycle 12에 준비됩니다. 따라서 DMA는 처음 10 cycle 중 적어도 2 cycle을 쉽니다.</li>
+        </ol>
+        <p>τ는 분명히 10보다 크므로 이 2 cycle도 [0, τ) 안에 있습니다. 그러므로 τ ≥ 36 + 2 = 38이고, T_j 뒤에 T·V·S가 6 + 2 + 3 = 11 cycle 더 필요하므로 완료 시간 ≥ 49입니다. toy 스케줄은 τ = 38(T5 시작)로 이 하한에 닿습니다. <span class="ev ev-calc">계산</span> 이 논증은 toy의 작업 그래프(B = 2, 고정 작업 시간, 재사용 edge, 작업을 중간에 끊지 않는 엔진)에서만 성립합니다. 버퍼 배정이나 reader 구간 계약을 바꾸면 처음부터 다시 따져야 합니다. <span class="ev ev-calc">계산</span> 저자가 직접 전수 계산으로도 확인했습니다. load와 store를 각각 타일 순서로 보내고, tensor와 vector도 타일 순서로 실행하며, 각 작업을 정해진 순서 안에서 가장 이른 시각에 시작한다고 둡니다. 그러면 DMA 순서는 924가지이고, 그중 선후 관계에 cycle이 생기지 않는 122가지가 실행 가능합니다. 122가지를 모두 계산하면 49를 내는 순서는 toy가 고른 순서 하나뿐이고, 그다음이 50입니다.</p>
+      </details>
+
+      <p>이 하한 논증은 그림 8.4의 해석을 바꿉니다. cycle 16에서 17로 밀린 T2는 손해처럼 보이지만, DMA가 쉬는 2 cycle과 DMA가 해야 할 36 cycle은 어떤 순서로도 줄일 수 없습니다. 국소적으로 늦어진 작업이 전체 손실을 뜻하지는 않습니다. 반대로 S0를 앞세운 국소 개선은 전체를 2 cycle 늦췄습니다.</p>
+
+      <div class="widget" data-widget="tiles" data-shared="1"></div>
+      <div class="callout try"><span class="label">직접 해 보기 · DMA 우선순위</span>
+        <p>이 위젯은 <strong>L/S가 DMA 공유</strong>를 켠 상태입니다. 완료 시간 49와 II_tile 하한 7(DMA)을 확인하세요. 그다음 <strong>DMA 우선순위</strong>를 <strong>store 우선</strong>으로 바꾸고 완료 시간과 T2 시작 시각을 관찰하세요. <span class="ev ev-toy">위젯</span> 완료 시간은 49 그대로이고 타임라인도 소스 순서와 같습니다. 이 스케줄에서는 L과 S가 같은 순간에 함께 DMA를 기다리는 일이 한 번도 없습니다. cycle 10에 S0는 아직 준비되지 않았습니다(V0가 [10,12)에 실행 중). store 우선은 <em>이미 준비된</em> S를 앞세우는 규칙이므로 바꿀 결정이 없습니다.</p>
+        <p>51 실험은 준비된 L2를 두고 DMA를 일부러 비워 S0를 기다렸습니다. 준비된 작업이 있으면 자원을 비워 두지 않는 탐욕적(non-delay) 규칙으로는 이런 "일부러 기다리기"(delay schedule)를 표현할 수 없습니다. 우선순위 규칙을 아무리 바꿔도 non-delay 스케줄 안에서만 고르게 됩니다. 이 예제에서는 49가 이미 최적이라 그 한계가 문제되지 않지만, 일반적으로는 최적 스케줄이 delay 스케줄일 수 있습니다(<a href="10-search.html">10장</a>의 탐색이 다루는 문제입니다).</p>
+      </div>
+
+      <h2 id="modulo-view">한 단계 위의 modulo scheduling</h2>
+      <p>지금까지 쓴 계산은 5장과 6장의 계산과 모양이 같습니다. 대응을 표로 놓으면 다음과 같습니다. <span class="ev ev-interp">해석</span> 이 대응은 저자의 해석이지만, 아래에서 식 하나는 실제로 같은 식임을 보입니다.</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr><th>명령 수준 (5·6장)</th><th>타일 수준 (이 장)</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>반복 i</td><td>타일 k</td></tr>
+            <tr><td>기능 유닛·포트와 예약표</td><td>엔진과 작업 시간 동안의 점유</td></tr>
+            <tr><td>II, ResMII</td><td>II_tile, 엔진별 점유 합의 최댓값(6, 공유 DMA면 7)</td></tr>
+            <tr><td>loop-carried 의존과 RecMII</td><td>distance B인 버퍼 재사용 edge가 만드는 cycle</td></tr>
+            <tr><td>수명이 II보다 긴 값, MVE 배수 ⌈lifetime/II⌉, rotating register</td><td>보유 시간이 II보다 긴 버퍼 값, B ≥ ⌈H/II⌉, k mod B 순환 배정</td></tr>
+            <tr><td>prologue, epilogue</td><td>L0·L1이 연달아 나가는 시작부, V5·S5만 남는 끝부분</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>5장의 주기 의존 조건 <code>s(v) − s(u) ≥ ℓ − d·II</code>를 타일 작업에 적용해 봅니다. edge의 latency ℓ은 출발 작업의 작업 시간입니다. 소비자는 출발 작업이 끝나야 시작하기 때문입니다. 재사용 edge의 distance d는 B입니다.</p>
+      <div class="math">입력 쪽 cycle:  L(k) →[ℓ=4, d=0] T(k) →[ℓ=6, d=B] L(k+B)
+  두 부등식을 더하면  0 ≥ (4 + 6) − B·II   ⇒  II ≥ ⌈10 / B⌉
+출력 쪽 cycle:  T(k) →[6] V(k) →[2] S(k) →[ℓ=3, d=B] T(k+B)
+  더하면             0 ≥ (6 + 2 + 3) − B·II ⇒  II ≥ ⌈11 / B⌉
+RecMII_tile = max(⌈10/B⌉, ⌈11/B⌉) = ⌈11/B⌉</div>
+      <p><span class="ev ev-calc">계산</span> B = 1이면 RecMII 11, B = 2면 6, B = 3이면 4입니다. 하한 MII_tile = max(ResMII, RecMII)를 계산하면 독립 엔진에서 11, 6, 6이 나오고 공유 DMA·B = 2에서 max(7, 6) = 7이 나옵니다. MII_tile은 실제 간격 II_tile의 하한일 뿐인데, 이 예제에서는 앞에서 관찰한 간격 11, 6, 6, 7이 하한과 같습니다.</p>
+      <p>이 계산에서 cycle을 한 바퀴 도는 latency 합 10과 11은 앞 절의 보유 시간 H와 같은 값입니다. 그래서 "B ≥ ⌈H/II⌉"와 "버퍼 재사용 cycle의 RecMII ≤ II"는 같은 부등식을 두 방향에서 읽은 것입니다. 버퍼 수 B는 modulo scheduling에서 수명이 긴 값을 위해 kernel을 펼치는 MVE 배수, 또는 rotating register의 개수와 같은 역할을 합니다.</p>
+      <p>대응이 깨지는 곳도 분명히 해 둡니다. 엔진이 작업 시간 내내 점유되는 것 자체는 문제가 아닙니다. modulo scheduling은 파이프라인이 아닌 자원도 길이가 작업 시간인 예약으로 다루고, 5장의 <code>modulo --mul-interval 3</code>(ResMII 3)이 그 예입니다. 차이는 두 가지입니다. modulo scheduling은 고정 latency를 전제하는데 9장에서는 작업 시간 자체가 흔들립니다. 그리고 toy의 스케줄은 modulo scheduler가 아니라 사건 기반 실행기가 만든 것입니다. 정상 상태가 우연히 주기적으로 보일 뿐, 주기 스케줄을 명시적으로 찾은 것은 아닙니다.</p>
+
+      <h3>가설: 입력을 다 읽었다는 사건</h3>
+      <p>입력 쪽 cycle의 latency 10에는 T의 작업 시간 6 전체가 들어 있습니다. 보수적 reader 구간 때문입니다. tensor 엔진이 시작 후 c cycle 안에 입력을 모두 내부로 가져가고, 그 시점에 <code>input_consumed</code> 사건을 알린다고 가정해 봅니다. 재사용 edge T(k) → L(k+B)의 latency가 6에서 c로 줄고, 입력 쪽 cycle의 합은 4 + c가 됩니다.</p>
+      <div class="math">c = 2라고 가정하면  입력 B ≥ ⌈(4 + 2) / 6⌉ = 1,  출력 B ≥ ⌈11 / 6⌉ = 2</div>
+      <p><span class="ev ev-calc">계산</span> 이 가정 아래에서는 입력 버퍼 하나와 출력 버퍼 둘로 II = 6을 유지할 수 있습니다. 입력 SRAM 요구량이 절반이 됩니다. <span class="ev ev-interp">해석</span> 다만 c는 이 장이 지어낸 값이고, 실제 엔진이 그런 사건을 줄 수 있는지는 하드웨어가 정할 문제입니다. 사건 하나가 늘면 하드웨어는 그것을 발생시키고 컴파일러는 그것을 추적해야 합니다. 또 edge latency만 c로 줄이면 toy 검사기와 충돌합니다. toy는 T가 끝날 때까지 x를 읽는다고 보고 겹침을 거부하기 때문입니다. 검사기와 실행기의 reader 구간 계약을 함께 바꿔야 하고, 너무 이른 해제를 거부하는 반례도 함께 만들어야 합니다. 이것이 <a href="14-lab.html">14장</a> capstone B의 내용입니다.</p>
+
+
+      <h2 id="practice">확인 문제와 toy 실습</h2>
+      <details class="predict">
+        <summary>1. 작업 시간을 L=4, T=3, V=2, S=3으로 바꾸면 독립 엔진에서 II_tile 하한, 여섯 타일 완료 시간, 필요한 버퍼 수는?</summary>
+        <p>하한은 max(4, 3, 2, 3) = 4로 LOAD가 병목입니다. 타일 하나는 4 + 3 + 2 + 3 = 12이고, 정상 상태 간격이 4이면 12 + 5 × 4 = 32입니다. 보유 시간은 입력 4 + 3 = 7, 출력 3 + 2 + 3 = 8이므로 ⌈7/4⌉ = ⌈8/4⌉ = 2, B = 2로 충분합니다. <span class="ev ev-calc">계산</span> toy 함수 <code>token_schedule(tile_tasks(), durations)</code>에 T=3을 넣으면 32, tensor 시작 4, 8, 12, 16, 20, 24가 나옵니다.</p>
+      </details>
+      <details class="predict">
+        <summary>2. 버퍼 1개에서 V를 4 cycle로 늘리면 완료 시간은?</summary>
+        <p>출력 쪽 cycle의 합이 6 + 4 + 3 = 13이 되어 간격이 13입니다. T(k) = 4 + 13k이므로 T5 = 69, 완료 시간은 69 + 6 + 4 + 3 = 82입니다. 위젯의 <strong>작업 시간</strong> V를 4로, <strong>버퍼 수</strong>를 1로 놓고 확인하세요.</p>
+      </details>
+      <details class="predict">
+        <summary>3. 재사용 edge를 뺀 스케줄에서 엔진 충돌 검사는 왜 통과하는가? 엔진 충돌 검사만 있는 스케줄러가 놓치는 버그를 한 문장으로 말해 보라.</summary>
+        <p>L2는 LOAD 엔진, T0는 TENSOR 엔진에 있어 엔진이 겹치지 않습니다. 엔진 충돌 검사는 서로 다른 엔진이 같은 SRAM 버퍼를 동시에 읽고 쓰는 경우를 보지 못합니다. 버퍼는 엔진과 별개의 자원입니다.</p>
+      </details>
+      <details class="predict">
+        <summary>4. 타일 6개, B = 3일 때 재사용 edge 목록을 쓰라(과제 5의 함수가 반환해야 할 값).</summary>
+        <p>입력 쪽 (T0, L3), (T1, L4), (T2, L5)와 출력 쪽 (S0, T3), (S1, T4), (S2, T5)입니다. 데이터 준비 edge는 포함하지 않습니다. 참고 답은 <a href="../exercises/solutions.py"><code>exercises/solutions.py</code></a>의 <code>reuse_edges</code>입니다.</p>
+      </details>
+      <details class="predict">
+        <summary>5. 독립 엔진, B = 2에서 tensor 작업 시간을 7로 늘리면 45 스케줄의 어느 재사용 edge가 처음으로 tensor를 붙잡게 되는가?</summary>
+        <p>어느 것도 붙잡지 않습니다. II = 7이면 입력 보유 4 + 7 = 11, 출력 7 + 2 + 3 = 12이고 ⌈11/7⌉ = ⌈12/7⌉ = 2입니다. 재사용 cycle의 RecMII는 ⌈12/2⌉ = 6 &lt; 7이므로 tensor가 계속 병목입니다. 출력 쪽 여유는 2·7 − 12 = 2 cycle입니다.</p>
+      </details>
+
+      <div class="callout try"><span class="label">toy에서 해 보기</span>
+        <pre><code>cd vliw-lab
+python3 -m vliw_lab accelerator --mode static          # 45
+python3 -m vliw_lab accelerator --shared-dma           # 49
+python3 -m vliw_lab accelerator --buffers 1            # 70
+python3 -m vliw_lab accelerator --buffers 3            # 45, load가 앞서 나감
+python3 -m vliw_lab accelerator --drop-reuse           # 거부: T0, L2 on x0
+python3 -m exercises.check --exercise 5                # 과제 5: reuse_edges</code></pre>
+        <p><code>--report out.html</code>을 붙이면 같은 타임라인을 오프라인 HTML로 저장합니다.</p>
+      </div>
+
+      <h2 id="refs">참고 자료</h2>
+      <ol class="refs">
+        <li>toy 소스: <a href="../vliw_lab/accelerator.py"><code>vliw_lab/accelerator.py</code></a> (<code>tile_tasks</code>, <code>token_schedule</code>, <code>validate_timeline</code>, <code>execute_tiles</code>), 과제 안내 <a href="../exercises/README.md"><code>exercises/README.md</code></a></li>
+        <li>B. R. Rau, "Iterative Modulo Scheduling: An Algorithm for Software Pipelining Loops," MICRO 1994. <a href="https://doi.org/10.1145/192724.192731">doi:10.1145/192724.192731</a> — ResMII/RecMII와 주기 의존 조건</li>
+        <li>M. Lam, "Software Pipelining: An Effective Scheduling Technique for VLIW Machines," PLDI 1988 — modulo variable expansion</li>
+        <li>B. R. Rau, M. Lee, P. P. Tirumalai, M. S. Schlansker, "Register Allocation for Software Pipelined Loops," PLDI 1992 — rotating register와 MVE의 비교</li>
+        <li>T. Moreau et al., "A Hardware–Software Blueprint for Flexible Deep Learning Specialization," IEEE Micro 39(5), 2019. <a href="https://homes.cs.washington.edu/~arvind/papers/vta.pdf">PDF</a> — VTA의 load·compute·store 모듈과 RAW/WAR를 막는 dependency queue, task-level pipeline parallelism</li>
+        <li>E. Wang et al., "From Loop Nests to Silicon: Mapping AI Workloads onto AMD NPUs with MLIR-AIR," 2025. <a href="https://arxiv.org/abs/2510.14871">arXiv:2510.14871</a> — 데이터 이동과 계산의 겹침을 컴파일러가 관리하는 공개 구현</li>
+      </ol>
+    </article>
+  </main>
+</div>
+<script src="assets/refs.js"></script>
+<script src="assets/cite-index.js"></script>
+<script src="assets/course.js"></script>
+<script src="assets/engine-core.js"></script>
+<script src="assets/engine-accel.js"></script>
+<script src="assets/w-core.js"></script>
+<script src="assets/w-accel.js"></script>
+</body>
+</html>

@@ -1,0 +1,728 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>5장. List scheduling · VLIW 컴파일러</title>
+<link rel="stylesheet" href="assets/course.css">
+<link rel="stylesheet" href="assets/w-core.css">
+<link rel="stylesheet" href="assets/w-accel.css">
+<meta name="book-source-commit" content="76933671f1b8ea76f4538c73a38dd5d4045189b3"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
+<body>
+<div class="layout">
+  <aside class="sidebar" aria-label="목차"></aside>
+  <button class="menu-btn" type="button" aria-label="목차 열기">☰ 목차</button>
+  <main>
+    <article class="content book">
+      <div class="chapter-no">제2부 · 블록과 루프</div>
+      <h1 data-passage="chapter-start" id="chapter-start">5장. List scheduling</h1>
+
+      <p id="passage-chapter-start--af173335f3b12546" data-passage="chapter-start">4장의 greedy-trap(예제 4.7)에서 두 copy n0와 n2가 같은 ADD 유닛을 기다린다. 뒤에 더 긴 경로가 남은 n0를 먼저 고르면 8 cycle이 걸린다. 곱셈 세 개의 입력을 만드는 n2를 먼저 놓으면 7 cycle이다. 의존만 따진 하한 6 cycle에 다가가려면 어느 연산을 먼저 배치할지 결정해야 한다.</p>
+      <p id="passage-chapter-start--97882b07fd659a32" data-passage="chapter-start"><strong>List scheduling</strong>은 cycle마다 의존 조건을 만족한 연산을 모은다. 같은 자원을 쓰려는 후보가 여럿이면 우선순위대로 검사해 들어갈 수 있는 연산부터 배치한다.</p>
+
+      <div class="crux"><span class="label">핵심 질문</span>
+        <p id="passage-chapter-start--89b348b31b35ce84" data-passage="chapter-start">의존과 자원을 모두 지키는 시간표를 빠르게 만드는 방법은 무엇이고, 그 방법은 언제, 왜 최적을 놓치는가?</p>
+      </div>
+
+
+      <h2 data-passage="problem" id="problem"><span class="sec">5.1</span>basic block 스케줄링 문제</h2>
+      <p id="passage-problem--1b9b0fa799af0a95" data-passage="problem">서로 독립인 load 두 개가 같은 LD 유닛을 쓴다면 cycle 0에는 하나만 배치할 수 있다. 어느 load를 미루느냐에 따라 그 결과를 읽는 곱셈의 발행 시각도 달라진다.</p>
+      <p id="passage-problem--9333f8d2f9346768" data-passage="problem">이 장의 <strong>기본 블록(basic block)</strong>은 처음에만 진입하고, 끝까지 중간 분기 없이 실행되는 연산열이다. 끝의 분기가 차지하는 시간은 예제에서 생략한다<cite data-ref="aho2006" data-loc="10.3절"></cite><cite data-ref="cooper2011" data-loc="12.2절"></cite>. <strong>배치</strong>는 발행 예정 시각을 정하는 일이다.</p>
+      <div id="passage-problem--d60d8567a892c14e" data-passage="problem" class="def"><span class="head">정의 5.1 (basic block 스케줄링 문제)</span>
+        <p id="passage-problem--f062199a6ab6db87" data-passage="problem">입력은 기계 모델(정의 2.7)과 직선 코드의 의존성 그래프 G = (V, E), 그리고 edge 지연 ℓ(u, v)(정의 4.3)다. 출력은 합법 스케줄 σ(정의 2.8) 가운데 완료 시간 T(σ)(정의 2.9)가 가장 작은 것이다. 판정 문제로 쓰면, 정수 K가 주어졌을 때 T(σ) ≤ K인 합법 스케줄 σ가 있는지를 묻는다.</p>
+      </div>
+      <p id="passage-problem--53bdf738cf809f73" data-passage="problem">이 장은 모든 edge 지연이 1 이상이라고 둔다. 4장의 보수 규칙은 edge마다 앞 연산의 지연을 쓰고 예제 기계의 지연은 모두 1 이상이므로 언제나 그렇다.</p>
+      <p id="passage-problem--ad13ae2a5ec4e19b" data-passage="problem">구한 스케줄의 완료 시간은 <a href="ch04-deps.html#bounds">성질 4.5</a>의 경로 하한과 자원 하한 중 큰 값보다 작을 수 없다.</p>
+      <p id="passage-problem--4d57cd3d16ca497b" data-passage="problem">일반적인 입력에서 늘 최적을 빠르게 구하는 방법은 알려져 있지 않다. 그래서 실제 백엔드는 최적을 보장하지 않는 빠른 방법으로 먼저 합법인 시간표를 만들고, 정책에 따라 더 짧은 배치를 찾는다. 이 장의 list scheduling이 그런 방법이다.</p>
+      <details class="impl"><summary>더 보기: NP-완전성과 특수한 경우</summary>
+      <p id="passage-problem--7f88f154dcebb731" data-passage="problem">다항 시간은 입력 크기의 고정된 거듭제곱으로 실행 횟수의 상한을 잡을 수 있다는 뜻이다. NP는 답이 맞다는 증거를 다항 시간에 검사할 수 있는 판정 문제들의 집합이다. NP-hard는 NP의 모든 문제를 다항 시간 변환으로 이 문제에 옮길 수 있다는 뜻이고, NP에 속하면서 NP-hard이면 NP-완전이라 한다.</p>
+      <div id="passage-problem--47106dcc9618170d" data-passage="problem" class="prop"><span class="head">성질 5.1 (문제의 어려움)</span>
+        <p id="passage-problem--40c78d5c8244010d" data-passage="problem">정의 5.1의 판정 문제는 NP-완전이다. 모든 연산의 지연과 extent가 1이고 모든 의존 edge의 지연도 1이며, 모든 연산이 용량 W인 자원 하나를 발행 cycle에만 쓰는 경우(W는 입력의 일부)에 이미 그렇다.</p>
+        <p id="passage-problem--b4a5e0f345baa337" data-passage="problem" class="proof">스케줄 σ가 주어지면 (D), (R), T(σ) ≤ K를 연산 수, edge 수, 예약표 크기의 다항 시간에 검사할 수 있으므로 문제는 NP에 속한다. 특수한 경우는 Ullman이 NP-완전임을 보인 문제와 같다<cite data-ref="ullman1975"></cite>. 그 문제는 시간 1짜리 작업들과 그 사이의 선후 관계, 처리기 W개가 주어졌을 때 K 단위 시간 안에 모든 작업을 끝내는 스케줄이 있는지 묻는다. 작업을 연산으로, 처리기 W개를 용량 W인 자원으로, 선후 관계 u ≺ v를 지연 1인 edge (u, v)로 옮기자. 지연 1은 u가 끝난 뒤에 v가 시작한다는 뜻이고, (R)은 한 cycle에 많아야 W개의 작업이 실행된다는 뜻이며, extent가 모두 1이므로 T(σ)는 마지막 작업이 끝나는 시각이다. 따라서 두 문제의 답은 같다. 특수한 경우가 NP-완전이므로 일반 문제는 NP-hard이고, NP에 속하므로 NP-완전이다.</p>
+      </div>
+      <p id="passage-problem--07d0fbff8469092f" data-passage="problem">처리기가 2개이고 작업 시간이 모두 1이면 최적 스케줄을 다항 시간에 구할 수 있다<cite data-ref="coffman1972"></cite>. 처리기 수 W가 입력의 일부라는 조건과, 특정 상수로 고정된 경우는 구별해야 한다. 파이프라인 지연을 갖는 명령 재배치의 어려움은 Hennessy·Gross도 다룬다<cite data-ref="hennessy1983" data-loc="초록"></cite>.</p>
+      </details>
+      <div id="passage-problem--6a31663b9c4624b1" data-passage="problem" class="practice"><span class="head">연습 문제 5.1</span>
+        <p id="passage-problem--9612c7d5b8973345" data-passage="problem">성질 5.1의 특수한 경우에서 W = 1이면 문제가 쉬워진다. 알고리즘 5.1이 이 경우 어떤 우선순위로도 최적임을 보여라.</p>
+      </div>
+
+
+      <h2 data-passage="algorithm" id="algorithm"><span class="sec">5.2</span>list scheduling 알고리즘</h2>
+      <p id="passage-algorithm--138c8fab7cee350a" data-passage="algorithm">cycle 0부터 시간표를 채우는 <strong>top-down</strong> 방식은 후보마다 세 가지를 확인한다. 선행 연산의 자리를 정했는가, 필요한 시각에 값이 준비되는가, 지금 발행해도 현재와 이후 cycle의 자원 용량을 지키는가이다.</p>
+      <p id="passage-algorithm--0d3a6bd60848986c" data-passage="algorithm">예제 기계에서 다음 연산 네 개를 배치한다. load는 지연 2, 곱셈은 3, 덧셈은 1이고 LD·MUL·ADD는 각각 하나다. x의 두 원소는 서로 다른 주소다.</p>
+<pre id="passage-algorithm--a912716e9b3f392b" data-passage="algorithm"><code>L0 = load x[0]       ; 지연 2
+M0 = mul L0, 3       ; 지연 3
+L1 = load x[1]       ; 지연 2
+A1 = add L1, 7       ; 지연 1</code></pre>
+      <p id="passage-algorithm--b7508f2dc6a88a93" data-passage="algorithm">cycle 0에 L0와 L1은 둘 다 <strong>ready</strong>다. 의존 조건을 만족해 자원 검사에 들어갈 수 있다는 뜻이다. LD가 하나이므로 높이가 큰 L0만 배치한다(h(L0) = 2 + 3 = 5, h(L1) = 2 + 1 = 3). L1은 ready인 채 다음 cycle을 기다린다.</p>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">네 연산을 cycle마다 배치하는 과정</caption>
+        <thead><tr><th>cycle</th><th>ready</th><th>배치</th><th>기다리는 이유</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-algorithm--5feceb66ffc86f38" data-passage="algorithm">0</td><td id="passage-algorithm--d899617e9a84e4eb" data-passage="algorithm">L0, L1</td><td id="passage-algorithm--929172fae51e7c4f" data-passage="algorithm">L0</td><td id="passage-algorithm--6a85664469ab4440" data-passage="algorithm">L1은 LD가 차 있어 기다림. M0는 L0의 결과가 필요함</td></tr>
+          <tr><td id="passage-algorithm--6b86b273ff34fce1" data-passage="algorithm">1</td><td data-passage="algorithm">L1</td><td data-passage="algorithm">L1</td><td id="passage-algorithm--60e45edf40cd0693" data-passage="algorithm">M0는 L0의 결과가 나오는 cycle 2까지 기다림</td></tr>
+          <tr><td id="passage-algorithm--d4735e3a265e16ee" data-passage="algorithm">2</td><td data-passage="algorithm">M0</td><td data-passage="algorithm">M0</td><td id="passage-algorithm--0e879b85eea86374" data-passage="algorithm">A1은 L1의 결과가 나오는 cycle 3까지 기다림</td></tr>
+          <tr><td id="passage-algorithm--4e07408562bedb8b" data-passage="algorithm">3</td><td data-passage="algorithm">A1</td><td data-passage="algorithm">A1</td><td id="passage-algorithm--f1ec5cff506c9a97" data-passage="algorithm">미배치 연산 없음</td></tr>
+        </tbody>
+      </table></div>
+      <p id="passage-algorithm--67e4b989eeec35a3" data-passage="algorithm">A1은 cycle 4에 끝나고 M0는 cycle 2 + 3 = 5에 끝나므로 전체 완료 시간은 5다. 모든 연산의 발행 시각을 정한 뒤에도 실행 중인 연산이 남을 수 있다.</p>
+      <div id="passage-algorithm--29aaa54636636d5a" data-passage="algorithm" class="def"><span class="head">정의 5.2 (ready 집합, 준비 시각)</span>
+        <p id="passage-algorithm--37f2a88c7ae8d1eb" data-passage="algorithm">일부 연산이 배치된 상태에서, 아직 배치되지 않은 연산 v의 모든 선행 u의 발행 시각이 이미 정해졌고 σ(u) + ℓ(u, v) ≤ t이면 v는 cycle t에 ready라고 한다. cycle t에 ready인 연산의 집합을 ready 집합이라 한다. 선행이 모두 배치된 v에 대해 r(v) = max(0, max<sub>(u, v) ∈ E</sub> (σ(u) + ℓ(u, v)))를 v의 준비 시각이라 한다.</p>
+      </div>
+      <p id="passage-algorithm--767343a38dc631fc" data-passage="algorithm">M0는 cycle 1에 L0의 결과를 기다린다. 이처럼 선행은 모두 배치되었지만 준비 시각이 아직 오지 않은 연산을 이 장에서는 <strong>pending</strong>이라고 한다. cycle 2에 ready가 된 M0는 MUL 검사까지 통과해 <strong>배치(scheduled)</strong>된다.</p>
+      <p id="passage-algorithm--012ff2f7a479ffae" data-passage="algorithm">σ(M0)는 스케줄러가 정한 발행 예정 시각이다. 하드웨어가 M0를 <strong>발행(issue)</strong>하는 실제 시각 σ′(M0)는 <a href="ch03-contract.html#stall">3.3절의 stall 정책</a>에 따라 늦어질 수 있다.</p>
+      <p id="passage-algorithm--1eccc397f670709d" data-passage="algorithm">의존만 계산한 A1의 가장 이른 시각 e(A1)은 2다. 그 계산에서는 L1도 cycle 0에 둘 수 있다고 본다. 실제 시간표에서는 LD 포트 때문에 L1을 1에 놓았으므로 A1의 준비 시각 r(A1)은 3이다.</p>
+      <details class="impl"><summary>구현 예: GCC의 ready list와 대기열</summary><p id="passage-algorithm--9ca71621b0733734" data-passage="algorithm">GCC는 선행이 모두 배치된 연산 중 준비 시각이 지난 것을 ready list에, 아직 지나지 않은 것을 대기열(queue)에 둔다<cite data-ref="gcc-snapshot" data-loc="gcc/haifa-sched.cc · 머리 주석 L46–48"></cite>. 선행의 배치 여부와 지연 경과를 따로 관리하는 것이다.</p></details>
+      <div id="passage-algorithm--137b3ea2a1c9033e" data-passage="algorithm" class="algo"><span class="head">알고리즘 5.1 (cycle 단위 top-down list scheduling)</span>
+<pre id="passage-algorithm--14197348c66107fd" data-passage="algorithm"><code>입력: G = (V, E), edge 지연 ℓ, 기계 모델 (R, c, ρ), 우선순위 함수 prio
+전제: 모든 v가 빈 기계에 들어간다. 곧 모든 r, k에 대해 ρ<sub>v</sub>(r, k) ≤ c(r)
+U ← V                                        ▷ 아직 배치하지 않은 연산
+used(r, t′) ← 0  (모든 r, t′)
+t ← 0
+while U ≠ ∅:
+    ready ← { v ∈ U : 모든 (u, v) ∈ E에 대해 u ∉ U 이고 σ(u) + ℓ(u, v) ≤ t }   ▷ 정의 5.2
+    for v in ready, prio가 높은 순서로:
+        if 모든 r, k에 대해 used(r, t + k) + ρ<sub>v</sub>(r, k) ≤ c(r):          ▷ 검사(fits)
+            σ(v) ← t;  U ← U − {v}
+            모든 r, k에 대해 used(r, t + k) ← used(r, t + k) + ρ<sub>v</sub>(r, k)   ▷ 예약(reserve)
+    t ← t + 1
+return σ</code></pre>
+      </div>
+      <p id="passage-algorithm--2caf91153f7218af" data-passage="algorithm">ready 집합은 cycle마다 한 번만 만든다. edge 지연이 1 이상이면 이번에 배치한 연산의 후행은 빨라도 다음 cycle에 발행할 수 있다.</p>
+      <div id="passage-algorithm--af0cca5956c37d5c" data-passage="algorithm" class="prop"><span class="head">성질 5.2 (list 스케줄의 합법성)</span>
+        <p id="passage-algorithm--36e48c620415e256" data-passage="algorithm">알고리즘 5.1이 돌려주는 σ는 합법이다. 이 성질은 edge 지연이 1 이상이라는 가정을 쓰지 않는다.</p>
+        <details class="impl"><summary>증명</summary>
+        <p id="passage-algorithm--e226b94bc9d94c46" data-passage="algorithm" class="proof">(D): v는 ready일 때만 배치되므로 모든 선행 u에 대해 σ(v) = t ≥ σ(u) + ℓ(u, v)다. (R): 루프 내내 used(r, t′) = Σ<sub>배치된 w</sub> ρ<sub>w</sub>(r, t′ − σ(w))가 성립한다. 처음에는 양변이 0이고, 예약 단계가 배치한 연산의 몫을 정확히 더하기 때문이다. 검사 단계는 v를 더한 뒤에도 v가 쓰는 모든 (r, t′)에서 이 합이 c(r) 이하임을 확인하고, v가 쓰지 않는 칸은 바뀌지 않는다. 그러므로 끝났을 때의 used는 (R)의 좌변이고, 모든 칸이 c(r) 이하다.</p>
+        </details>
+      </div>
+      <details class="impl"><summary>알고리즘의 종료와 0·음수 edge 지연</summary>
+        <p id="passage-algorithm--6f927c4939399387" data-passage="algorithm">의존성 그래프에 순환이 없으므로 미배치 연산이 남아 있다면 그중 선행이 모두 배치된 연산 v가 있다. t가 v의 준비 시각에 도달하고 기존 예약이 모두 끝날 때까지 전진하면 기계가 비어 있으므로, 빈 기계에 들어가는 v나 우선순위가 더 높은 연산을 적어도 하나 배치한다. 이 과정을 반복하면 종료한다.</p>
+        <p id="passage-algorithm--4574871ad89490ef" data-passage="algorithm">지연이 0인 edge u → v는 같은 cycle에 두 연산을 둘 수 있다. 이 배치까지 찾으려면 u를 배치한 직후 ready 집합을 갱신하고 v의 자원도 검사해야 한다. 지연이 −1이면 v를 u보다 1 cycle 먼저 발행할 수도 있다(표 4.1의 EQ 반의존). 알고리즘 5.1은 선행과 후행을 최소 1 cycle 띄우므로 두 경우 모두 합법인 배치 일부를 놓친다. cycle 안에서 ready 집합을 갱신해도 v를 u보다 앞에 배치할 수는 없다.</p>
+      </details>
+      <p id="passage-algorithm--806eab73d5ff2bce" data-passage="algorithm">구현 비용은 ready 집합을 관리하고 자원을 검사하는 데서 나온다. 같은 후보를 여러 cycle에 걸쳐 다시 검사할 수 있으며, 5.4절의 자원 자동기계는 그 검사 비용을 줄인다.</p>
+      <details class="impl"><summary>보충: 다른 배치 방식과의 비교</summary>
+      <p id="passage-algorithm--db422abbf2405722" data-passage="algorithm">가장 이른 시각 e(v)를 그대로 쓰면 의존은 지키지만 자원은 위반할 수 있다. 연산을 하나씩 끝내는 직렬 스케줄은 각 연산이 빈 기계에 들어가고 edge 지연이 앞 연산의 extent 이하이면 합법이지만 병렬 실행을 놓친다. greedy-trap에서는 각각 불법인 6 cycle과 합법인 15 cycle이다(표 5.1).</p>
+      <p id="passage-algorithm--471481741c7dc132" data-passage="algorithm">Aho 외는 우선순위가 붙은 위상 순서로 연산을 하나씩 꺼내 가장 이른 합법 cycle에 놓는다<cite data-ref="aho2006" data-loc="10.3.2–10.3.3절"></cite>. 이 책은 Cooper·Torczon처럼 cycle마다 후보를 모아 채운다<cite data-ref="cooper2011" data-loc="12.3.1절"></cite>. 둘 다 현재 선택의 뒤에 올 모든 조합을 탐색하지 않는 <strong>탐욕적(greedy)</strong> 방법이다.</p>
+      </details>
+      <details class="impl"><summary>더 보기: ready 집합의 관리와 구현 복잡도</summary>
+      <p id="passage-algorithm--741225ccd23eee69" data-passage="algorithm">복잡도는 다음과 같다. n = |V|, e = |E|, q를 예약표 칸 수의 최댓값, T′를 루프가 도는 cycle 수(≤ T(σ))라 하자.</p>
+      <p id="passage-algorithm--947550f3f90ef226" data-passage="algorithm">알고리즘 5.1을 쓰인 그대로 구현하면 cycle마다 ready 집합을 다시 만드는 데 O(n + e), 정렬에 O(n log n), 검사에 O(nq)가 들어 전체 O(T′(e + n log n + nq))다. 선행 수를 세는 카운터와, 준비 시각별로 연산을 모아 두는 대기열(GCC의 queue)과 우선순위 힙을 쓰면 ready 집합의 관리는 전체 O((n + e) log n)로 줄어든다.</p>
+      <p id="passage-algorithm--ed509f642aaa36c4" data-passage="algorithm">ready여도 배치하지 못한 연산은 다음 cycle에 다시 검사하므로 최악 O(nT′q)가 든다. 5.4절의 자원 자동기계를 미리 만들면 검사할 때마다 q칸을 훑는 대신 전이표를 한 번 조회한다. T′는 지연의 숫자 크기에 비례할 수 있으므로 이 cycle 단위 구현을 입력 비트 수에 대한 다항 시간이라고 부를 수는 없다. 빈 cycle을 건너뛰는 구현에서는 다음 준비 시각과 자원 예약이 풀리는 시각을 함께 고려한다.</p>
+      </details>
+      <p id="passage-algorithm--c905fef5a3547768" data-passage="algorithm">표 5.1은 의존만 지키는 가장 이른 시각 e(v), 연산을 하나씩 끝내는 직렬 스케줄, 알고리즘 5.1, 완전 탐색의 결과를 greedy-trap에서 비교한 것이다. e(v)가 (R)을 어기는 네 곳은 예제 4.8에서 셌다. 이어서 list와 완전 탐색의 두 시간표를 직접 따라간다.</p>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 5.1 greedy-trap에서 네 방법 비교</caption>
+        <thead><tr><th>방법</th><th>지키는 것</th><th>버리는 것</th><th class="num">완료 시간</th><th>비용</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-algorithm--cabffda363fd66ab" data-passage="algorithm">가장 이른 시각 e(v)</td><td id="passage-algorithm--bf97bdceb17f2739" data-passage="algorithm">(D)</td><td id="passage-algorithm--74a377ca2907ec71" data-passage="algorithm">(R): 네 곳 위반</td><td id="passage-algorithm--be8295d83c900bff" data-passage="algorithm" class="num">(6, 불법)</td><td data-passage="algorithm">O(n + e)</td></tr>
+          <tr><td id="passage-algorithm--c037abd3a8939e09" data-passage="algorithm">직렬</td><td data-passage="algorithm">(D), (R)</td><td id="passage-algorithm--ea09395475e85ced" data-passage="algorithm">모든 병렬성</td><td id="passage-algorithm--e629fa6598d73276" data-passage="algorithm" class="num">15</td><td data-passage="algorithm">O(n + e)</td></tr>
+          <tr><td id="passage-algorithm--109724f4965f1b2d" data-passage="algorithm">list scheduling (알고리즘 5.1)</td><td data-passage="algorithm">(D), (R)</td><td id="passage-algorithm--0c60ff53edb12793" data-passage="algorithm">미래를 보지 않음</td><td id="passage-algorithm--2c624232cdd22177" data-passage="algorithm" class="num">8</td><td id="passage-algorithm--f85a98092b6d6edb" data-passage="algorithm">cycle 수 T′에 비례(위 복잡도 설명)</td></tr>
+          <tr><td id="passage-algorithm--df7c5322629d0130" data-passage="algorithm">완전 탐색</td><td data-passage="algorithm">(D), (R)</td><td id="passage-algorithm--aad9f6690c2cda99" data-passage="algorithm">컴파일 시간</td><td id="passage-algorithm--7902699be42c8a8e" data-passage="algorithm" class="num">7</td><td id="passage-algorithm--0f42e6ad0b13fcda" data-passage="algorithm">최악 지수 시간</td></tr>
+        </tbody>
+      </table></div>
+      <div id="passage-algorithm--72f4057e6614cf33" data-passage="algorithm" class="practice"><span class="head">연습 문제 5.2</span>
+        <p id="passage-algorithm--9448ca0f7fbbe91e" data-passage="algorithm">지연 3인 연산 a를 cycle 0에, 지연 1인 연산 c를 cycle 1에 발행했다. a와 c의 결과를 모두 읽는 연산 b는 언제 처음 ready인가? "선행이 모두 배치되었다"만 확인하는 구현은 b를 언제 ready로 잡는가?</p>
+      </div>
+
+      <h3 data-passage="walkthrough" id="walkthrough"><span class="sec">5.2.1</span>greedy-trap을 한 cycle씩 배치하기</h3>
+      <p id="passage-walkthrough--4fd6d93bf2e73f2f" data-passage="walkthrough"><a href="ch04-deps.html#bounds">4장의 greedy-trap</a>에서는 첫 cycle에 n0와 n2가 ADD 하나를 놓고 경쟁한다. 이 선택이 첫 곱셈의 발행 시각을 바꾼다. 그림 5.1은 높이가 큰 n0를 고른 경우다.</p>
+      <p id="passage-walkthrough--2ade701b91267f17" data-passage="walkthrough">n0는 1을, n2는 2를, n1은 n0를 copy한다. 곱셈 n3 = 2 × n2, n4 = n1 × n2, n5 = n2 × n0의 결과는 s0, s1, s2가 y[0], y[1], y[2]에 기록한다. copy는 ADD, 곱셈은 MUL, store는 ST를 쓰며 각 유닛은 하나다.</p>
+      <p id="passage-walkthrough--bc1df208d88556f8" data-passage="walkthrough">n0의 높이는 6, n1과 n2는 5, 곱셈은 각각 4, store는 각각 1이다(예제 4.7). 높이가 같으면 위상 순서의 번호 <strong>rank</strong>(정의 5.3)가 작은 연산을 고른다. 이 예의 rank 순서는 n0, n2, n1, n3, n5, n4, s0, s2, s1이다.</p>
+      <p id="passage-walkthrough--01d968b6beeac1c3" data-passage="walkthrough">세 선택을 따라가면 8 cycle이 나온 이유가 보인다. cycle 0에는 높이가 큰 n0가 n2보다 먼저 놓인다. cycle 1에는 높이가 같은 n2와 n1 중 n2가 ADD를 쓰고, cycle 3에는 n5가 n4보다 먼저 MUL을 쓴다. 뒤의 두 선택은 동점일 때 쓰는 rank에서 갈린다.</p>
+      <figure class="diagram frames wide">
+        <div class="frame" data-caption="cycle 0: ready는 n0(h 6)와 n2(h 5)다. 높이가 큰 n0가 ADD를 가져가고, n2는 ADD가 차 있어 다음 cycle로 넘어간다. 성질 5.5(나)에 따라 이 순간 완료 시간 8 이상이 확정된다.">
+          <svg viewBox="0 0 640 224" role="img" aria-label="greedy-trap list scheduling, cycle 0까지 배치한 slot 표">
+            <g font-size="12" class="mono muted" text-anchor="middle"><text x="105" y="26">0</text><text x="167" y="26">1</text><text x="229" y="26">2</text><text x="291" y="26">3</text><text x="353" y="26">4</text><text x="415" y="26">5</text><text x="477" y="26">6</text><text x="539" y="26">7</text></g>
+            <rect x="74" y="32" width="62" height="106" style="fill:var(--c-hl);fill-opacity:.28"/>
+            <g class="grid"><line x1="74" y1="34" x2="74" y2="136"/><line x1="136" y1="34" x2="136" y2="136"/><line x1="198" y1="34" x2="198" y2="136"/><line x1="260" y1="34" x2="260" y2="136"/><line x1="322" y1="34" x2="322" y2="136"/><line x1="384" y1="34" x2="384" y2="136"/><line x1="446" y1="34" x2="446" y2="136"/><line x1="508" y1="34" x2="508" y2="136"/><line x1="570" y1="34" x2="570" y2="136"/><line x1="74" y1="34" x2="570" y2="34"/><line x1="74" y1="68" x2="570" y2="68"/><line x1="74" y1="102" x2="570" y2="102"/><line x1="74" y1="136" x2="570" y2="136"/></g>
+            <g font-size="13" font-weight="700"><text x="12" y="56">ADD</text><text x="12" y="90">MUL</text><text x="12" y="124">ST</text></g>
+            <rect x="78" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="105" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n0</text>
+            <g font-size="13"><text x="12" y="166"><tspan font-weight="700">t = 0</tspan>   ready(높이): n0(6) ✓, n2(5) ✗ ADD</text><text x="12" y="190">지연을 기다리는 연산(준비 cycle): —</text></g>
+          </svg></div>
+        <div class="frame" data-caption="cycle 1: n0의 결과가 준비되어 n1이 ready에 들어온다. n1과 n2는 높이가 5로 같고, rank가 앞선 n2가 ADD를 가져간다. 임계 경로의 n1이 1 cycle 막힌다.">
+          <svg viewBox="0 0 640 224" role="img" aria-label="greedy-trap list scheduling, cycle 1까지 배치한 slot 표">
+            <g font-size="12" class="mono muted" text-anchor="middle"><text x="105" y="26">0</text><text x="167" y="26">1</text><text x="229" y="26">2</text><text x="291" y="26">3</text><text x="353" y="26">4</text><text x="415" y="26">5</text><text x="477" y="26">6</text><text x="539" y="26">7</text></g>
+            <rect x="136" y="32" width="62" height="106" style="fill:var(--c-hl);fill-opacity:.28"/>
+            <g class="grid"><line x1="74" y1="34" x2="74" y2="136"/><line x1="136" y1="34" x2="136" y2="136"/><line x1="198" y1="34" x2="198" y2="136"/><line x1="260" y1="34" x2="260" y2="136"/><line x1="322" y1="34" x2="322" y2="136"/><line x1="384" y1="34" x2="384" y2="136"/><line x1="446" y1="34" x2="446" y2="136"/><line x1="508" y1="34" x2="508" y2="136"/><line x1="570" y1="34" x2="570" y2="136"/><line x1="74" y1="34" x2="570" y2="34"/><line x1="74" y1="68" x2="570" y2="68"/><line x1="74" y1="102" x2="570" y2="102"/><line x1="74" y1="136" x2="570" y2="136"/></g>
+            <g font-size="13" font-weight="700"><text x="12" y="56">ADD</text><text x="12" y="90">MUL</text><text x="12" y="124">ST</text></g>
+            <rect x="78" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="105" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n0</text>
+            <rect x="140" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="167" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n2</text>
+            <g font-size="13"><text x="12" y="166"><tspan font-weight="700">t = 1</tspan>   ready(높이): n2(5) ✓, n1(5) ✗ ADD</text><text x="12" y="190">지연을 기다리는 연산(준비 cycle): —</text></g>
+          </svg></div>
+        <div class="frame" data-caption="cycle 2: n2의 값을 읽는 곱셈 n3, n5가 ready다. n1은 ADD에, n3은 MUL에 들어가고, n5는 MUL이 차 있어 기다린다. n4는 n1을 기다리므로 아직 ready가 아니다.">
+          <svg viewBox="0 0 640 224" role="img" aria-label="greedy-trap list scheduling, cycle 2까지 배치한 slot 표">
+            <g font-size="12" class="mono muted" text-anchor="middle"><text x="105" y="26">0</text><text x="167" y="26">1</text><text x="229" y="26">2</text><text x="291" y="26">3</text><text x="353" y="26">4</text><text x="415" y="26">5</text><text x="477" y="26">6</text><text x="539" y="26">7</text></g>
+            <rect x="198" y="32" width="62" height="106" style="fill:var(--c-hl);fill-opacity:.28"/>
+            <g class="grid"><line x1="74" y1="34" x2="74" y2="136"/><line x1="136" y1="34" x2="136" y2="136"/><line x1="198" y1="34" x2="198" y2="136"/><line x1="260" y1="34" x2="260" y2="136"/><line x1="322" y1="34" x2="322" y2="136"/><line x1="384" y1="34" x2="384" y2="136"/><line x1="446" y1="34" x2="446" y2="136"/><line x1="508" y1="34" x2="508" y2="136"/><line x1="570" y1="34" x2="570" y2="136"/><line x1="74" y1="34" x2="570" y2="34"/><line x1="74" y1="68" x2="570" y2="68"/><line x1="74" y1="102" x2="570" y2="102"/><line x1="74" y1="136" x2="570" y2="136"/></g>
+            <g font-size="13" font-weight="700"><text x="12" y="56">ADD</text><text x="12" y="90">MUL</text><text x="12" y="124">ST</text></g>
+            <rect x="78" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="105" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n0</text>
+            <rect x="140" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="167" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n2</text>
+            <rect x="202" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="229" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n1</text>
+            <rect x="202" y="72" width="54" height="26" rx="4" fill="var(--c-mul)"/><text x="229" y="90" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n3</text>
+            <g font-size="13"><text x="12" y="166"><tspan font-weight="700">t = 2</tspan>   ready(높이): n1(5) ✓, n3(4) ✓, n5(4) ✗ MUL</text><text x="12" y="190">지연을 기다리는 연산(준비 cycle): —</text></g>
+          </svg></div>
+        <div class="frame" data-caption="cycle 3: n4와 n5가 높이 4로 같고 rank가 앞선 n5가 MUL을 가져간다. 임계 경로의 n4가 두 번째로 막힌다. s0은 n3의 지연이 끝나는 5까지 기다린다.">
+          <svg viewBox="0 0 640 224" role="img" aria-label="greedy-trap list scheduling, cycle 3까지 배치한 slot 표">
+            <g font-size="12" class="mono muted" text-anchor="middle"><text x="105" y="26">0</text><text x="167" y="26">1</text><text x="229" y="26">2</text><text x="291" y="26">3</text><text x="353" y="26">4</text><text x="415" y="26">5</text><text x="477" y="26">6</text><text x="539" y="26">7</text></g>
+            <rect x="260" y="32" width="62" height="106" style="fill:var(--c-hl);fill-opacity:.28"/>
+            <g class="grid"><line x1="74" y1="34" x2="74" y2="136"/><line x1="136" y1="34" x2="136" y2="136"/><line x1="198" y1="34" x2="198" y2="136"/><line x1="260" y1="34" x2="260" y2="136"/><line x1="322" y1="34" x2="322" y2="136"/><line x1="384" y1="34" x2="384" y2="136"/><line x1="446" y1="34" x2="446" y2="136"/><line x1="508" y1="34" x2="508" y2="136"/><line x1="570" y1="34" x2="570" y2="136"/><line x1="74" y1="34" x2="570" y2="34"/><line x1="74" y1="68" x2="570" y2="68"/><line x1="74" y1="102" x2="570" y2="102"/><line x1="74" y1="136" x2="570" y2="136"/></g>
+            <g font-size="13" font-weight="700"><text x="12" y="56">ADD</text><text x="12" y="90">MUL</text><text x="12" y="124">ST</text></g>
+            <rect x="78" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="105" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n0</text>
+            <rect x="140" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="167" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n2</text>
+            <rect x="202" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="229" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n1</text>
+            <rect x="202" y="72" width="54" height="26" rx="4" fill="var(--c-mul)"/><text x="229" y="90" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n3</text>
+            <rect x="264" y="72" width="54" height="26" rx="4" fill="var(--c-mul)"/><text x="291" y="90" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n5</text>
+            <g font-size="13"><text x="12" y="166"><tspan font-weight="700">t = 3</tspan>   ready(높이): n5(4) ✓, n4(4) ✗ MUL</text><text x="12" y="190">지연을 기다리는 연산(준비 cycle): s0 → 5</text></g>
+          </svg></div>
+        <div class="frame" data-caption="cycle 4: n4가 MUL에 들어간다. 세 곱셈이 2, 3, 4를 차지했으므로 마지막 store는 4 + 3 = 7 이전에 발행될 수 없다.">
+          <svg viewBox="0 0 640 224" role="img" aria-label="greedy-trap list scheduling, cycle 4까지 배치한 slot 표">
+            <g font-size="12" class="mono muted" text-anchor="middle"><text x="105" y="26">0</text><text x="167" y="26">1</text><text x="229" y="26">2</text><text x="291" y="26">3</text><text x="353" y="26">4</text><text x="415" y="26">5</text><text x="477" y="26">6</text><text x="539" y="26">7</text></g>
+            <rect x="322" y="32" width="62" height="106" style="fill:var(--c-hl);fill-opacity:.28"/>
+            <g class="grid"><line x1="74" y1="34" x2="74" y2="136"/><line x1="136" y1="34" x2="136" y2="136"/><line x1="198" y1="34" x2="198" y2="136"/><line x1="260" y1="34" x2="260" y2="136"/><line x1="322" y1="34" x2="322" y2="136"/><line x1="384" y1="34" x2="384" y2="136"/><line x1="446" y1="34" x2="446" y2="136"/><line x1="508" y1="34" x2="508" y2="136"/><line x1="570" y1="34" x2="570" y2="136"/><line x1="74" y1="34" x2="570" y2="34"/><line x1="74" y1="68" x2="570" y2="68"/><line x1="74" y1="102" x2="570" y2="102"/><line x1="74" y1="136" x2="570" y2="136"/></g>
+            <g font-size="13" font-weight="700"><text x="12" y="56">ADD</text><text x="12" y="90">MUL</text><text x="12" y="124">ST</text></g>
+            <rect x="78" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="105" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n0</text>
+            <rect x="140" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="167" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n2</text>
+            <rect x="202" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="229" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n1</text>
+            <rect x="202" y="72" width="54" height="26" rx="4" fill="var(--c-mul)"/><text x="229" y="90" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n3</text>
+            <rect x="264" y="72" width="54" height="26" rx="4" fill="var(--c-mul)"/><text x="291" y="90" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n5</text>
+            <rect x="326" y="72" width="54" height="26" rx="4" fill="var(--c-mul)"/><text x="353" y="90" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n4</text>
+            <g font-size="13"><text x="12" y="166"><tspan font-weight="700">t = 4</tspan>   ready(높이): n4(4) ✓</text><text x="12" y="190">지연을 기다리는 연산(준비 cycle): s0 → 5, s2 → 6</text></g>
+          </svg></div>
+        <div class="frame" data-caption="cycle 5: 곱셈의 결과를 기다리던 store가 차례로 ready가 된다. s0이 ST에 들어간다.">
+          <svg viewBox="0 0 640 224" role="img" aria-label="greedy-trap list scheduling, cycle 5까지 배치한 slot 표">
+            <g font-size="12" class="mono muted" text-anchor="middle"><text x="105" y="26">0</text><text x="167" y="26">1</text><text x="229" y="26">2</text><text x="291" y="26">3</text><text x="353" y="26">4</text><text x="415" y="26">5</text><text x="477" y="26">6</text><text x="539" y="26">7</text></g>
+            <rect x="384" y="32" width="62" height="106" style="fill:var(--c-hl);fill-opacity:.28"/>
+            <g class="grid"><line x1="74" y1="34" x2="74" y2="136"/><line x1="136" y1="34" x2="136" y2="136"/><line x1="198" y1="34" x2="198" y2="136"/><line x1="260" y1="34" x2="260" y2="136"/><line x1="322" y1="34" x2="322" y2="136"/><line x1="384" y1="34" x2="384" y2="136"/><line x1="446" y1="34" x2="446" y2="136"/><line x1="508" y1="34" x2="508" y2="136"/><line x1="570" y1="34" x2="570" y2="136"/><line x1="74" y1="34" x2="570" y2="34"/><line x1="74" y1="68" x2="570" y2="68"/><line x1="74" y1="102" x2="570" y2="102"/><line x1="74" y1="136" x2="570" y2="136"/></g>
+            <g font-size="13" font-weight="700"><text x="12" y="56">ADD</text><text x="12" y="90">MUL</text><text x="12" y="124">ST</text></g>
+            <rect x="78" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="105" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n0</text>
+            <rect x="140" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="167" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n2</text>
+            <rect x="202" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="229" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n1</text>
+            <rect x="202" y="72" width="54" height="26" rx="4" fill="var(--c-mul)"/><text x="229" y="90" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n3</text>
+            <rect x="264" y="72" width="54" height="26" rx="4" fill="var(--c-mul)"/><text x="291" y="90" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n5</text>
+            <rect x="326" y="72" width="54" height="26" rx="4" fill="var(--c-mul)"/><text x="353" y="90" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n4</text>
+            <rect x="388" y="106" width="54" height="26" rx="4" fill="var(--c-st)"/><text x="415" y="124" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">s0</text>
+            <g font-size="13"><text x="12" y="166"><tspan font-weight="700">t = 5</tspan>   ready(높이): s0(1) ✓</text><text x="12" y="190">지연을 기다리는 연산(준비 cycle): s1 → 7, s2 → 6</text></g>
+          </svg></div>
+        <div class="frame" data-caption="cycle 6: s2가 ST에 들어간다. ADD와 MUL은 cycle 5부터 비어 있다.">
+          <svg viewBox="0 0 640 224" role="img" aria-label="greedy-trap list scheduling, cycle 6까지 배치한 slot 표">
+            <g font-size="12" class="mono muted" text-anchor="middle"><text x="105" y="26">0</text><text x="167" y="26">1</text><text x="229" y="26">2</text><text x="291" y="26">3</text><text x="353" y="26">4</text><text x="415" y="26">5</text><text x="477" y="26">6</text><text x="539" y="26">7</text></g>
+            <rect x="446" y="32" width="62" height="106" style="fill:var(--c-hl);fill-opacity:.28"/>
+            <g class="grid"><line x1="74" y1="34" x2="74" y2="136"/><line x1="136" y1="34" x2="136" y2="136"/><line x1="198" y1="34" x2="198" y2="136"/><line x1="260" y1="34" x2="260" y2="136"/><line x1="322" y1="34" x2="322" y2="136"/><line x1="384" y1="34" x2="384" y2="136"/><line x1="446" y1="34" x2="446" y2="136"/><line x1="508" y1="34" x2="508" y2="136"/><line x1="570" y1="34" x2="570" y2="136"/><line x1="74" y1="34" x2="570" y2="34"/><line x1="74" y1="68" x2="570" y2="68"/><line x1="74" y1="102" x2="570" y2="102"/><line x1="74" y1="136" x2="570" y2="136"/></g>
+            <g font-size="13" font-weight="700"><text x="12" y="56">ADD</text><text x="12" y="90">MUL</text><text x="12" y="124">ST</text></g>
+            <rect x="78" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="105" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n0</text>
+            <rect x="140" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="167" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n2</text>
+            <rect x="202" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="229" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n1</text>
+            <rect x="202" y="72" width="54" height="26" rx="4" fill="var(--c-mul)"/><text x="229" y="90" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n3</text>
+            <rect x="264" y="72" width="54" height="26" rx="4" fill="var(--c-mul)"/><text x="291" y="90" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n5</text>
+            <rect x="326" y="72" width="54" height="26" rx="4" fill="var(--c-mul)"/><text x="353" y="90" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n4</text>
+            <rect x="388" y="106" width="54" height="26" rx="4" fill="var(--c-st)"/><text x="415" y="124" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">s0</text>
+            <rect x="450" y="106" width="54" height="26" rx="4" fill="var(--c-st)"/><text x="477" y="124" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">s2</text>
+            <g font-size="13"><text x="12" y="166"><tspan font-weight="700">t = 6</tspan>   ready(높이): s2(1) ✓</text><text x="12" y="190">지연을 기다리는 연산(준비 cycle): s1 → 7</text></g>
+          </svg></div>
+        <div class="frame" data-caption="cycle 7: s1이 발행되어 cycle 8에 끝난다. 완료 시간 8. 경로 n0 → n1 → n4 → s1의 길이 6에 두 번의 자원 대기(cycle 1과 3)를 더한 값이다(성질 5.4).">
+          <svg viewBox="0 0 640 224" role="img" aria-label="greedy-trap list scheduling, cycle 7까지 배치한 slot 표">
+            <g font-size="12" class="mono muted" text-anchor="middle"><text x="105" y="26">0</text><text x="167" y="26">1</text><text x="229" y="26">2</text><text x="291" y="26">3</text><text x="353" y="26">4</text><text x="415" y="26">5</text><text x="477" y="26">6</text><text x="539" y="26">7</text></g>
+            <rect x="508" y="32" width="62" height="106" style="fill:var(--c-hl);fill-opacity:.28"/>
+            <g class="grid"><line x1="74" y1="34" x2="74" y2="136"/><line x1="136" y1="34" x2="136" y2="136"/><line x1="198" y1="34" x2="198" y2="136"/><line x1="260" y1="34" x2="260" y2="136"/><line x1="322" y1="34" x2="322" y2="136"/><line x1="384" y1="34" x2="384" y2="136"/><line x1="446" y1="34" x2="446" y2="136"/><line x1="508" y1="34" x2="508" y2="136"/><line x1="570" y1="34" x2="570" y2="136"/><line x1="74" y1="34" x2="570" y2="34"/><line x1="74" y1="68" x2="570" y2="68"/><line x1="74" y1="102" x2="570" y2="102"/><line x1="74" y1="136" x2="570" y2="136"/></g>
+            <g font-size="13" font-weight="700"><text x="12" y="56">ADD</text><text x="12" y="90">MUL</text><text x="12" y="124">ST</text></g>
+            <rect x="78" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="105" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n0</text>
+            <rect x="140" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="167" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n2</text>
+            <rect x="202" y="38" width="54" height="26" rx="4" fill="var(--c-add)"/><text x="229" y="56" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n1</text>
+            <rect x="202" y="72" width="54" height="26" rx="4" fill="var(--c-mul)"/><text x="229" y="90" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n3</text>
+            <rect x="264" y="72" width="54" height="26" rx="4" fill="var(--c-mul)"/><text x="291" y="90" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n5</text>
+            <rect x="326" y="72" width="54" height="26" rx="4" fill="var(--c-mul)"/><text x="353" y="90" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n4</text>
+            <rect x="388" y="106" width="54" height="26" rx="4" fill="var(--c-st)"/><text x="415" y="124" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">s0</text>
+            <rect x="450" y="106" width="54" height="26" rx="4" fill="var(--c-st)"/><text x="477" y="124" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">s2</text>
+            <rect x="512" y="106" width="54" height="26" rx="4" fill="var(--c-st)"/><text x="539" y="124" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">s1</text>
+            <g font-size="13"><text x="12" y="166"><tspan font-weight="700">t = 7</tspan>   ready(높이): s1(1) ✓</text><text x="12" y="190">지연을 기다리는 연산(준비 cycle): —</text></g>
+            <text x="12" y="214" font-size="13" font-weight="700">완료 시간 7 + 1 = 8</text>
+          </svg></div>
+        <figcaption id="passage-walkthrough--becb4dc5c351ddfb" data-passage="walkthrough">그림 5.1 greedy-trap의 list scheduling을 한 cycle씩 따라간 것(정렬 키 (−h, rank)). 노란 열이 지금 cycle이고, ✓는 배치, ✗는 그 자원이 차 있어 다음 cycle로 넘어간 연산이다. greedy 위젯의 list 단계 실행과 같은 과정이다.</figcaption>
+      </figure>
+      <p id="passage-walkthrough--5f88a7a362d1c386" data-passage="walkthrough">표 5.2는 이 결과를 완전 탐색이 찾은 7 cycle 스케줄과 나란히 놓은 것이다. 두 스케줄 모두 곱셈 셋을 연속한 세 cycle에, store 셋을 연속한 세 cycle에 둔다. 모양은 같고 시작점만 다르다. list 쪽은 첫 곱셈이 cycle 2에, 최적 쪽은 cycle 1에 시작한다.</p>
+      <div class="tbl-wrap"><table class="sched">
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem;font-family:var(--font)">표 5.2 list 스케줄(8)과 최적 스케줄(7). copy는 ADD slot에 들어간다</caption>
+        <thead><tr><th rowspan="2">cycle</th><th colspan="3">list (8 cycle)</th><th colspan="3">최적 (7 cycle)</th></tr>
+        <tr><th>ADD</th><th>MUL</th><th>ST</th><th>ADD</th><th>MUL</th><th>ST</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-walkthrough--5feceb66ffc86f38" data-passage="walkthrough" class="c">0</td><td data-passage="walkthrough"><span class="op add">n0</span></td><td></td><td></td><td data-passage="walkthrough"><span class="op add">n2</span></td><td></td><td></td></tr>
+          <tr><td id="passage-walkthrough--6b86b273ff34fce1" data-passage="walkthrough" class="c">1</td><td data-passage="walkthrough"><span class="op add">n2</span></td><td></td><td></td><td data-passage="walkthrough"><span class="op add">n0</span></td><td data-passage="walkthrough"><span class="op mul">n3</span></td><td></td></tr>
+          <tr><td id="passage-walkthrough--d4735e3a265e16ee" data-passage="walkthrough" class="c">2</td><td data-passage="walkthrough"><span class="op add">n1</span></td><td data-passage="walkthrough"><span class="op mul">n3</span></td><td></td><td data-passage="walkthrough"><span class="op add">n1</span></td><td data-passage="walkthrough"><span class="op mul">n5</span></td><td></td></tr>
+          <tr><td id="passage-walkthrough--4e07408562bedb8b" data-passage="walkthrough" class="c">3</td><td></td><td data-passage="walkthrough"><span class="op mul">n5</span></td><td></td><td></td><td data-passage="walkthrough"><span class="op mul">n4</span></td><td></td></tr>
+          <tr><td id="passage-walkthrough--4b227777d4dd1fc6" data-passage="walkthrough" class="c">4</td><td></td><td data-passage="walkthrough"><span class="op mul">n4</span></td><td></td><td></td><td></td><td data-passage="walkthrough"><span class="op st">s0</span></td></tr>
+          <tr><td id="passage-walkthrough--ef2d127de37b942b" data-passage="walkthrough" class="c">5</td><td></td><td></td><td data-passage="walkthrough"><span class="op st">s0</span></td><td></td><td></td><td data-passage="walkthrough"><span class="op st">s2</span></td></tr>
+          <tr><td id="passage-walkthrough--e7f6c011776e8db7" data-passage="walkthrough" class="c">6</td><td></td><td></td><td data-passage="walkthrough"><span class="op st">s2</span></td><td></td><td></td><td data-passage="walkthrough"><span class="op st">s1</span></td></tr>
+          <tr><td id="passage-walkthrough--7902699be42c8a8e" data-passage="walkthrough" class="c">7</td><td></td><td></td><td data-passage="walkthrough"><span class="op st">s1</span></td><td></td><td></td><td></td></tr>
+        </tbody>
+      </table></div>
+      <p id="passage-walkthrough--13edacb54e8b8dd1" data-passage="walkthrough">차이는 첫 곱셈을 시작하는 시각이다. 높이 키는 n0를 먼저 두고, 곱셈 셋이 모두 읽는 n2를 cycle 1로 미룬다. 그 결과 첫 곱셈도 cycle 2까지 기다린다. 반대로 n2를 cycle 0에 두면 첫 곱셈을 cycle 1에 시작할 수 있어, 곱셈과 store의 묶음이 한 cycle씩 앞당겨진다.</p>
+
+
+      <h2 data-passage="priority" id="priority"><span class="sec">5.3</span>우선순위 함수</h2>
+      <p id="passage-priority--f9d36c450b26bfbf" data-passage="priority">greedy-trap에서 높이를 기준으로 고르면 n0가 먼저고, 직접 후행 수를 기준으로 고르면 곱셈 셋에 값을 주는 n2가 먼저다. 이 첫 선택으로 완료 시간이 8 cycle에서 7 cycle로 줄어든다(표 5.3).</p>
+      <p id="passage-priority--7b1bb1db67a3b0cd" data-passage="priority">알고리즘 5.1은 앞으로 가능한 조합을 모두 탐색하는 대신 그때의 ready 후보에 우선순위를 매긴다. 이렇게 현재 선택을 확정하며 진행하는 방식을 <strong>탐욕적(greedy)</strong>이라고 한다.</p>
+      <div id="passage-priority--18426c2082d3861e" data-passage="priority" class="def"><span class="head">정의 5.3 (우선순위 함수, priority function)</span>
+        <p id="passage-priority--cdcc199a7d52868f" data-passage="priority">우선순위 함수는 ready인 두 연산 중 어느 것을 먼저 검사할지 항상 정하는 비교 규칙이다. 이 책은 각 연산의 키를 비교하고, 같으면 위상 순서의 번호 rank가 작은 쪽을 먼저 둔다. 동점까지 해소해 모든 연산을 한 줄로 세울 수 있는 순서, 곧 <strong>전순서(total order)</strong>를 정한다.</p>
+      <details class="impl"><summary>위젯이 rank를 만드는 방법</summary><p id="passage-priority--4fad6030c145e38a" data-passage="priority">아직 번호를 붙이지 않은 연산 중 선행이 모두 처리된 연산을 한 번에 모은다. 이들을 프로그램 순서로 기록한 뒤 다음 묶음을 구한다. 이 묶음 단위의 위상 순서에서 앞에 나온 연산의 rank가 작다. 새로 준비된 연산을 즉시 대기열에 넣는 방식과 동점 결과가 달라질 수 있다.</p></details>
+      </div>
+      <p id="passage-priority--b06e8721a200bbbf" data-passage="priority">널리 쓰이는 키는 네 가지다.</p>
+      <ul>
+        <li id="passage-priority--4a22461a63eb6d4b" data-passage="priority"><strong>높이</strong> h(v)(정의 4.6). 클수록 먼저 둔다. v에서 시작하는 의존 경로가 요구하는 시간의 하한이므로, 긴 경로 위의 연산을 먼저 배치하려는 기준이다. Aho 외가 우선순위로 먼저 드는 기준이고<cite data-ref="aho2006" data-loc="10.3.3절"></cite> 이 책의 기본 키다. GCC의 list scheduler도 "bb 끝까지의 가장 긴 경로"를 첫 기준으로 적는다<cite data-ref="gcc-snapshot" data-loc="gcc/haifa-sched.cc · 머리 주석 L55–69"></cite>.</li>
+        <li id="passage-priority--cd74dbb54f762157" data-passage="priority"><strong>발행 여유(slack)</strong>. 자원을 무시했을 때 연산의 발행을 늦출 수 있는 cycle 수다. 작을수록 먼저 둔다(정의 5.4).</li>
+        <li id="passage-priority--6ee9c7acb12737c7" data-passage="priority"><strong>직접 후행 수와 후손 수</strong>. 직접 후행(successor)은 edge 하나로 이어진 연산이고, 후손(descendant)은 하나 이상의 edge를 따라 도달하는 연산이다. 수가 많을수록 먼저 두어 이후의 후보를 늘리려는 기준이다. 다른 선행을 기다리는 후행은 곧바로 ready가 되지 않으며, 이 기준은 경로의 길이도 반영하지 않는다.</li>
+        <li id="passage-priority--e303c0e2b7279e32" data-passage="priority"><strong>레지스터 압력(register pressure)</strong>. 같은 cycle에 확보해야 하는 레지스터 수다. 값의 마지막 사용을 앞당기거나 새 결과를 만드는 연산을 늦춰 이 수를 줄인다. 앞의 세 키와 달리 이 수는 이미 배치한 연산에 따라 바뀌므로 후보를 고를 때마다 다시 계산한다. 시간이 아니라 레지스터 수를 줄이는 것이 목적이며, 7장의 수명 계약으로 정량화한다.</li>
+      </ul>
+      <div id="passage-priority--7eb72d8af91b328f" data-passage="priority" class="def"><span class="head">정의 5.4 (slack)</span>
+        <p id="passage-priority--d6d09ae04e00de6f" data-passage="priority">H = max<sub>v</sub> h(v)라 하자. 연산 v의 slack은 slack(v) = (H − h(v)) − e(v)다. 여기서 e(v)는 가장 이른 시각(정의 4.8)이고, H − h(v)는 자원 제약을 무시하고 완료 시간을 H로 정했을 때 v를 발행할 수 있는 가장 늦은 시각이다.</p>
+      </div>
+      <p id="passage-priority--48c6368ef2e9629a" data-passage="priority">slack이 0이면 자원을 무한히 써도 완료 시간 H를 유지하면서 그 연산을 늦출 수 없다. 표 5.3은 높이, slack, 직접 후행 수, 후손 수를 적용한 결과다. 레지스터 압력은 7장에서 별도로 비교한다.</p>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 5.3 greedy-trap에서 우선순위 키에 따른 list scheduling 결과</caption>
+        <thead><tr><th>키</th><th class="num">n0</th><th class="num">n2</th><th>cycle 0의 선택</th><th class="num">완료 시간</th><th>보지 못하는 것</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-priority--2aeb8abed4d3461c" data-passage="priority">높이 h (큰 것 먼저)</td><td data-passage="priority" class="num">6</td><td data-passage="priority" class="num">5</td><td data-passage="priority">n0</td><td id="passage-priority--2c624232cdd22177" data-passage="priority" class="num">8</td><td data-passage="priority">자원 경쟁</td></tr>
+          <tr><td id="passage-priority--a9f74c9b63e32070" data-passage="priority">slack (작은 것 먼저)</td><td id="passage-priority--5feceb66ffc86f38" data-passage="priority" class="num">0</td><td id="passage-priority--6b86b273ff34fce1" data-passage="priority" class="num">1</td><td data-passage="priority">n0</td><td id="passage-priority--19581e27de7ced00" data-passage="priority" class="num">9</td><td data-passage="priority">자원 경쟁</td></tr>
+          <tr><td id="passage-priority--b4fdb368c532c6f5" data-passage="priority">직접 후행 수 (많은 것 먼저)</td><td id="passage-priority--d4735e3a265e16ee" data-passage="priority" class="num">2</td><td id="passage-priority--4e07408562bedb8b" data-passage="priority" class="num">3</td><td data-passage="priority">n2</td><td data-passage="priority" class="num">7</td><td data-passage="priority">경로의 길이</td></tr>
+          <tr><td id="passage-priority--06f7c29e84696e7d" data-passage="priority">후손 수 (많은 것 먼저)</td><td data-passage="priority" class="num">5</td><td data-passage="priority" class="num">6</td><td data-passage="priority">n2</td><td data-passage="priority" class="num">7</td><td data-passage="priority">경로의 길이</td></tr>
+        </tbody>
+      </table></div>
+      <div id="passage-priority--d5edf67b8214c056" data-passage="priority" class="example"><span class="head">예제 5.1 (slack이 높이보다 나쁜 경우)</span>
+        <p id="passage-priority--0645bbbbf062cf4d" data-passage="priority">높이와 slack은 둘 다 cycle 0에 n0를 고른다. cycle 1에서 갈린다. n1과 n2는 높이가 5로 같아 rank로는 n2가 앞선다. slack으로는 n1(0)이 n2(1)보다 먼저다. n2가 cycle 2로 밀리면 곱셈은 3, 4, 5에, store는 6, 7, 8에 놓여 cycle 9에 끝난다.</p>
+        <details class="impl"><summary>계산 확인: greedy-trap의 발행 여유</summary>
+        <p id="passage-priority--15e08ec31198d5a6" data-passage="priority">가장 이른 시각은 n0 0, n2 0, n1 1, n3 1, n5 1, n4 2, s0 4, s2 4, s1 5다(예제 4.8). H = 6을 정의 5.4에 대입하면 n0, n1, n4, s1의 slack은 0이고 n2, n3, n5, s0, s2의 slack은 1이다.</p>
+      </details>
+      <p id="passage-priority--fc2a6a4e645bcef8" data-passage="priority">n2의 slack 1은 자원을 무시한 값이다. n2 뒤의 곱셈 셋이 MUL 하나를 차례로 쓰므로, n2를 1 cycle 늦추면 마지막 곱셈도 그만큼 늦어진다.</p>
+      </div>
+      <p id="passage-priority--2711ce08334926c0" data-passage="priority">표 5.3만 보면 직접 후행 수가 좋은 기준처럼 보인다. 그러나 이것은 greedy-trap의 모양 덕분이다.</p>
+      <div id="passage-priority--1d84c83eb03bc292" data-passage="priority" class="example"><span class="head">예제 5.2 (직접 후행 수가 지는 입력)</span>
+        <p id="passage-priority--9bd658a338aa40fb" data-passage="priority">copy 넷의 사슬 c0 → c1 → c2 → c3 뒤에 곱셈 m과 store st가 이어지고, 따로 copy k의 값을 store k1, k2 두 개가 쓴다고 하자. copy는 모두 ADD를 쓴다. 높이는 h(c0) = 1 + 1 + 1 + 1 + 3 + 1 = 8, h(k) = 2다. 높이 키는 c0을 cycle 0에 두고 사슬을 0–3에 이은 뒤 k를 4에 두어 완료 시간 8을 얻는다. 이것은 경로 하한 8과 같으므로 최적이다. 직접 후행 수 키는 cycle 0에 k(직접 후행 2)를 c0(직접 후행 1)보다 먼저 두어 사슬 전체를 1 cycle 밀고, 완료 시간 9를 얻는다.</p>
+        <p id="passage-priority--4c5b8d7d837fa6bc" data-passage="priority">후손 수 키도 9다. c0(후손 5)을 먼저 두지만 cycle 3에 k와 c3의 후손 수가 2로 같고, rank가 앞선 k가 ADD를 가져가기 때문이다. 이 프로그램의 rank 순서는 c0, k, c1, k1, k2, c2, c3, m, st다.</p>
+      </div>
+      <p id="passage-priority--6755766e30c54410" data-passage="priority">어느 키에도 불리한 입력이 있다(표 5.3, 예제 5.2). 실제 구현은 키 여러 개를 <strong>사전식(lexicographic)</strong>으로 비교한다. 첫 기준이 같을 때만 다음 기준을 보는 방식이다. GCC는 임계 경로를 먼저 보고<cite data-ref="gcc-snapshot" data-loc="gcc/haifa-sched.cc · rank_for_schedule"></cite>, LLVM의 할당 전 스케줄러는 레지스터 압력을 지연보다 먼저 본다<cite data-ref="llvm-snapshot" data-loc="MachineScheduler.cpp · GenericScheduler::tryCandidate"></cite>. 5.6절의 반례에서는 우선순위를 어떻게 바꿔도 알고리즘 5.1이 최적에 닿지 못한다.</p>
+      <div id="passage-priority--8e23e060c681fa2e" data-passage="priority" class="practice"><span class="head">연습 문제 5.3</span>
+        <p id="passage-priority--75f6d7e7f498f01d" data-passage="priority">greedy-trap에서 키 (−직접 후행 수, −h)는 7을, 키 (−h, −직접 후행 수)는 8을 낸다. 두 키가 갈리는 첫 cycle과 그 이유를 적어라.</p>
+      </div>
+
+
+      <h2 data-passage="hazard" id="hazard"><span class="sec">5.4</span>자원 검사: 예약표에서 자동기계로</h2>
+      <p id="passage-hazard--38cca06e6254f732" data-passage="hazard">cycle 1에 LD 유닛이 비어 있어도 load가 밀릴 수 있다. cycle 0에 발행한 곱셈과 cycle 1에 발행할 load가 모두 cycle 3에 결과를 기록한다면, 쓰기 포트 하나를 두고 두 연산이 충돌한다.</p>
+      <div id="passage-hazard--0297788209f8a95e" data-passage="hazard" class="example"><span class="head">예제 5.3 (쓰기 포트가 막는 발행)</span>
+        <p id="passage-hazard--486b29655394e59a" data-passage="hazard">예제 기계에 레지스터 파일의 쓰기 포트 WB(용량 1)를 더한다. 2.3절의 관례대로 결과는 완료되는 cycle, 곧 offset ℓ(v)에 WB를 쓴다. load는 offset 2, 곱셈은 offset 3, 덧셈과 copy는 offset 1이다. 프로그램은 load l0 = x[0], l1 = x[1], 곱셈 m = 2 × 3과 store 셋이다. s0은 l0을 y[0]에, s1은 l1을 y[1]에, s2는 m을 y[2]에 쓴다. 표 5.4는 두 기계의 list 스케줄이다.</p>
+      </div>
+      <div class="tbl-wrap"><table class="sched">
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem;font-family:var(--font)">표 5.4 쓰기 포트 WB가 있는 기계와 예제 기계의 list 스케줄</caption>
+        <thead><tr><th rowspan="2">cycle</th><th colspan="4">WB가 있는 기계</th><th colspan="3">예제 기계</th></tr>
+        <tr><th>LD</th><th>MUL</th><th>ST</th><th>WB를 쓰는 연산</th><th>LD</th><th>MUL</th><th>ST</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-hazard--5feceb66ffc86f38" data-passage="hazard" class="c">0</td><td data-passage="hazard"><span class="op ld">l0</span></td><td data-passage="hazard"><span class="op mul">m</span></td><td></td><td></td><td data-passage="hazard"><span class="op ld">l0</span></td><td data-passage="hazard"><span class="op mul">m</span></td><td></td></tr>
+          <tr class="hl"><td id="passage-hazard--6b86b273ff34fce1" data-passage="hazard" class="c">1</td><td></td><td></td><td></td><td></td><td data-passage="hazard"><span class="op ld">l1</span></td><td></td><td></td></tr>
+          <tr><td id="passage-hazard--d4735e3a265e16ee" data-passage="hazard" class="c">2</td><td data-passage="hazard"><span class="op ld">l1</span></td><td></td><td data-passage="hazard"><span class="op st">s0</span></td><td id="passage-hazard--64bd587189372db6" data-passage="hazard">l0 (0 + 2)</td><td></td><td></td><td data-passage="hazard"><span class="op st">s0</span></td></tr>
+          <tr><td id="passage-hazard--4e07408562bedb8b" data-passage="hazard" class="c">3</td><td></td><td></td><td data-passage="hazard"><span class="op st">s2</span></td><td id="passage-hazard--c44bb63ff400aeb8" data-passage="hazard">m (0 + 3)</td><td></td><td></td><td data-passage="hazard"><span class="op st">s1</span></td></tr>
+          <tr><td id="passage-hazard--4b227777d4dd1fc6" data-passage="hazard" class="c">4</td><td></td><td></td><td data-passage="hazard"><span class="op st">s1</span></td><td id="passage-hazard--8fe6aaee7821ad96" data-passage="hazard">l1 (2 + 2)</td><td></td><td></td><td data-passage="hazard"><span class="op st">s2</span></td></tr>
+        </tbody>
+      </table></div>
+      <p id="passage-hazard--86910689806af377" data-passage="hazard">표 5.4의 왼쪽에서 l1을 cycle 1에 두면 1 + 2 = 3에 WB를 쓴다. m이 이미 WB를 0 + 3 = 3에 예약했으므로 l1은 cycle 2로 밀린다. 이처럼 자원 검사는 예약표(정의 2.5)를 따라 미래 cycle까지 본다. 곱셈 다음 load의 금지 거리 3 − 2 = 1이 이 충돌에 해당한다(연습 문제 2.2).</p>
+      <p id="passage-hazard--8c1479847a5fadf2" data-passage="hazard">이 예제는 두 기계 모두 5 cycle에 끝난다. 마지막 store의 시각은 ST 하나를 나눠 쓰는 제약이 정하기 때문이다.</p>
+      <p id="passage-hazard--0a7869f9b117e377" data-passage="hazard">예약표 검사를 빠르게 하려면 남은 예약을 상태로 기억하고, 연산 추가와 cycle 진행을 상태 변화로 미리 계산할 수 있다. 이 <strong>자원 자동기계(resource automaton)</strong>는 같은 합법성 질문에 표 조회로 답한다. 아래 선택 읽기는 구성 방법을 다룬다.</p>
+      <div id="passage-hazard--6aba1b414a919cfb" data-passage="hazard" class="def"><span class="head">정의 5.5 (자원 상태와 자원 자동기계)</span>
+        <p id="passage-hazard--4799878d46c4cb5e" data-passage="hazard">K를 모든 예약표의 가장 큰 offset에 1을 더한 수라 하자(정의 5.1의 시간 한도 K와는 다른 수다). 자원 상태는 함수 S : R × {0, …, K − 1} → ℕ₀이고, S(r, k)는 현재 cycle의 k cycle 뒤에 자원 r이 이미 예약된 양이다. 연산 종류 o의 발행 전이는 모든 r, k에 대해 S(r, k) + ρ<sub>o</sub>(r, k) ≤ c(r)일 때만 정의되며 S를 S + ρ<sub>o</sub>로 바꾼다. 진행 전이는 S를 S′(r, k) = S(r, k + 1)(k + 1 &lt; K), S′(r, K − 1) = 0인 S′로 바꾼다. 영 함수에서 시작해 두 종류의 전이로 도달할 수 있는 상태들과 그 전이를 자원 자동기계라 한다.</p>
+      </div>
+      <p id="passage-hazard--3dafc8231e2c33f2" data-passage="hazard">발행 전이는 후보 연산의 예약을 더하고, 진행 전이는 기준 cycle을 하나 옮긴다. 표 5.4에서 m을 cycle 0에 발행한 뒤 cycle 1이 되면 쓰기 포트 WB의 예약은 2 cycle 뒤에 남아 있어 S(WB, 2) = 1이다. l1도 발행 2 cycle 뒤에 WB를 쓰므로 지금 l1을 넣을 수 없다. cycle을 하나 더 넘기면 m의 같은 예약이 S(WB, 1) = 1로 옮겨 l1이 발행할 수 있다.</p>
+      <div id="passage-hazard--df4a3194e388a08c" data-passage="hazard" class="prop"><span class="head">성질 5.3 (자동기계 검사의 정확성)</span>
+        <p id="passage-hazard--585a8b6261aaca0d" data-passage="hazard">연산들을 발행 cycle이 줄지 않는 순서로 넣는다고 하자. 곧 cycle t에 발행할 연산들의 발행 전이를 차례로 하고, 진행 전이 한 번으로 t + 1로 넘어간다. 이때 모든 발행 전이가 정의되는 것과, 그렇게 얻은 σ가 (R)을 만족하는 것은 동치다.</p>
+        <details class="impl"><summary>증명</summary>
+        <p id="passage-hazard--85f12fc9f5290ecd" data-passage="hazard" class="proof">먼저 cycle t의 상태가 S(r, k) = Σ<sub>발행된 w</sub> ρ<sub>w</sub>(r, t + k − σ(w))라는 불변식을 확인한다. 발행 전이는 새 연산의 몫을 더하고, 진행 전이는 기준 cycle을 하나 옮기므로 두 전이 모두 이 식을 보존한다. 지금 발행하는 연산은 t 이후만 예약하므로(k ≥ 0) t 이전의 cycle에는 영향이 없다. (⇐) σ가 (R)을 만족하면, 어느 발행 전이에서든 S(r, k) + ρ<sub>v</sub>(r, k)는 cycle t + k에서 r을 쓰는 연산 일부의 사용량 합이므로 (R)의 좌변 이하, 곧 c(r) 이하다. (⇒) cycle t′와 자원 r을 고정하고, t′에 r을 쓰는 연산 가운데 가장 나중에 발행 전이를 한 v를 보자. v의 발행 전이는 v를 포함해 그때까지 t′에 r을 쓴 모든 연산의 합이 c(r) 이하임을 확인한다. v 뒤에 발행된 연산은 t′에 r을 쓰지 않으므로 이 합이 곧 (R)의 좌변이다.</p>
+        </details>
+      </div>
+      <details class="impl"><summary>선택 읽기: 자원 자동기계의 구성·결정화·구현 비교</summary>
+      <p id="passage-hazard--30df2ba55a27aba7" data-passage="hazard">검사의 비용은 예약표 칸 수에 비례하고, list scheduling은 이 검사를 ready 연산마다, cycle마다 부른다. 6장과 14장처럼 되돌아가며 탐색하는 스케줄러는 훨씬 많이 부른다. 1990년대 초에 이 검사를 표 조회 한 번으로 줄이는 방법이 나왔다<cite data-ref="muller1993"></cite><cite data-ref="proebsting1994" data-loc="p. 280"></cite>. 착상은 이렇다. cycle t에서 앞으로의 결정에 필요한 정보는 이미 발행된 연산들이 t 이후의 어느 cycle에 어떤 자원을 얼마나 잡아 두었는가뿐이다. 이 정보를 상태로 삼으면 연산의 발행과 cycle의 진행이 상태 전이가 된다.</p>
+      <p id="passage-hazard--6d83710173dad9dd" data-passage="hazard">진행 전이를 할 때는 지나간 예약을 지우고, 남은 예약을 기준 cycle에 맞춰 한 칸 당긴다.</p>
+
+
+      <p id="passage-hazard--686ebc354cf5a3c0" data-passage="hazard">각 S(r, k)는 c(r)를 넘지 않으므로 상태는 유한하다. 도달할 수 있는 상태와 전이표를 build 때 한 번 계산해 두면, 스케줄러의 검사는 "현재 상태에서 이 연산 종류의 전이가 있는가"라는 표 조회 하나로 끝난다. Proebsting·Fraser는 이 방법이 컴파일 시간에 파이프라인을 시뮬레이션하던 이전 방법보다 5–80배 빠르며, MIPS R3000/R3010의 자동기계(상태 6175개)를 5초 안에 만든다고 보고했다(저자 보고). 그들은 만든 자동기계가 최소임도 증명했다<cite data-ref="proebsting1994" data-loc="p. 280, 초록과 1절"></cite>.</p>
+      <div id="passage-hazard--a59bb1c8e3d116dc" data-passage="hazard" class="example"><span class="head">예제 5.4 (MUL 점유 3의 자동기계)</span>
+        <p id="passage-hazard--d534136e96be9679" data-passage="hazard">곱셈이 MUL을 offset 0, 1, 2에 쓰는 기계에서 다른 자원은 모두 offset 0만 쓰므로 진행 전이 뒤에 남는 정보가 없고, 상태에 남는 것은 MUL 행뿐이다. 그림 5.2는 MUL 행만 그린 자동기계다. 곱셈을 발행하면 상태가 {0, 1, 2}가 되고, 진행할 때마다 {0, 1}, {0}을 거쳐 빈 상태로 돌아온다. 빈 상태가 아닌 세 상태에는 곱셈 발행 전이가 없다. 그래서 곱셈 사이의 간격은 3 이상이다. 예제 루프를 N = 8로 돌리면 첫 곱셈이 cycle 2에, 마지막 곱셈이 2 + 7 × 3 = 23에 발행되고, 덧셈 26, store 27을 거쳐 28에 끝난다. 표 2.1의 28과 같다.</p>
+      </div>
+      <figure class="diagram">
+        <svg viewBox="0 0 640 225" role="img" aria-label="곱셈 점유 3인 기계의 MUL 자원 자동기계. 빈 상태에서 곱셈 발행으로 {0,1,2}, 진행으로 {0,1}, {0}을 거쳐 빈 상태로 돌아온다">
+          <defs><marker id="ah51" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--ink-2)"/></marker></defs>
+          <g style="fill:var(--surface);stroke:var(--c-mul);stroke-width:2.5">
+            <circle cx="90" cy="100" r="40"/><circle cx="250" cy="100" r="40"/><circle cx="410" cy="100" r="40"/><circle cx="570" cy="100" r="40"/>
+          </g>
+          <g font-size="15" font-weight="700" text-anchor="middle" class="mono">
+            <text x="90" y="105">∅</text><text x="250" y="105">{0,1,2}</text><text x="410" y="105">{0,1}</text><text x="570" y="105">{0}</text>
+          </g>
+          <g style="fill:none;stroke:var(--ink-2);stroke-width:1.6" marker-end="url(#ah51)">
+            <path d="M130 100 L208 100"/><path d="M290 100 L368 100"/><path d="M450 100 L528 100"/>
+            <path d="M560 139 Q330 240 100 139"/>
+            <path d="M72 64 C 50 10, 130 10, 108 64"/>
+          </g>
+          <g font-size="13" text-anchor="middle">
+            <text x="169" y="90">곱셈 발행</text><text x="329" y="90">진행</text><text x="489" y="90">진행</text>
+            <text x="330" y="214">진행</text><text x="90" y="22">진행</text>
+          </g>
+          <g font-size="12" text-anchor="middle" class="muted">
+            <text x="90" y="160">곱셈 가능</text><text x="250" y="160">곱셈 불가</text><text x="410" y="160">곱셈 불가</text><text x="570" y="160">곱셈 불가</text>
+          </g>
+        </svg>
+        <figcaption id="passage-hazard--9235b8866d925440" data-passage="hazard">그림 5.2 MUL 점유 3인 기계의 자원 자동기계(MUL 행만). 상태 안의 집합은 현재 cycle 기준으로 MUL이 예약된 offset이다. 스케줄러는 예약표를 훑지 않고 "곱셈 발행" 전이가 있는지만 본다.</figcaption>
+      </figure>
+      <p id="passage-hazard--678f11084fda162f" data-passage="hazard">실제 기계의 상태에는 이번 cycle에 이미 쓴 slot과 여러 자원의 미래 예약이 함께 들어가므로 상태 수가 빠르게 늘어난다. GCC는 기계 설명을 여러 자동기계로 나누어 전체 크기를 줄이는 방법을 제공한다<cite data-ref="gcc-pipeline-doc" data-loc="define_automaton"></cite>. 상태 수가 늘어나는 또 다른 원인은 연산이 여러 유닛 가운데 하나를 고를 수 있는 경우다.</p>
+      <div id="passage-hazard--14b0ecec23179bd7" data-passage="hazard" class="example"><span class="head">예제 5.5 (고를 수 있는 slot과 결정화)</span>
+        <p id="passage-hazard--524172474902aa5d" data-passage="hazard">slot P는 덧셈과 곱셈을, slot Q는 덧셈만 실을 수 있다고 하자. 한 cycle에 덧셈과 곱셈을 넣으려면 덧셈은 Q, 곱셈은 P에 배정해야 한다. 덧셈을 넣는 순간 P로 확정해 버리면 가능한 조합을 놓친다.</p>
+        <p id="passage-hazard--4bd3722a41a3fadb" data-passage="hazard">배정 가능성을 모두 남기는 <strong>비결정 유한 자동기계(NFA)</strong>에서는 덧셈 전이가 "P를 씀"과 "Q를 씀" 두 상태로 갈라진다. 이를 <strong>결정 유한 자동기계(DFA)</strong>로 바꿀 때(결정화)에는 두 가능성의 집합 {{P}, {Q}}를 하나의 상태로 삼는다. 이 방법을 부분집합 구성(subset construction)이라 한다.</p>
+        <p id="passage-hazard--702d042c860c9d0a" data-passage="hazard">그 상태에서 곱셈을 추가하면 {P} 쪽은 막히지만 {Q} 쪽은 {P, Q}로 갈 수 있다. 살아남는 배정이 있으므로 전이를 허용한다. 스케줄러는 이 전이표로 배정을 매번 되돌려 탐색하지 않고도 packet에 연산을 더할 수 있는지 판정한다. LLVM의 packetizer 자동기계가 이 방식을 쓴다(5.7.2절).</p>
+      </div>
+      <p id="passage-hazard--e91f225b0958df76" data-passage="hazard">성질 5.3은 연산을 발행 cycle이 줄지 않는 순서로 넣는다고 가정했다. 아래에서 위로 스케줄하거나(5.6절) 이미 스케줄된 코드 사이에 연산을 끼워 넣으면 이 가정이 깨진다. 나중 cycle에 발행된 연산과의 충돌을 보려면 예약표를 거꾸로 읽는 역방향 자동기계가 필요하다. Bala·Rubin은 basic block을 넘는 스케줄링에 필요한 코드 이동을 위해 이런 기법을 정리했다<cite data-ref="bala1995" data-loc="초록"></cite>. 표 5.5는 자원 검사의 네 가지 구현을 비교한 것이다.</p>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 5.5 자원 검사 방법의 비교</caption>
+        <thead><tr><th>방법</th><th>검사 한 번</th><th>미리 계산</th><th>다루는 범위</th><th>쓰는 곳</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-hazard--23cda9de1a82eb92" data-passage="hazard">used 표 직접 조회</td><td id="passage-hazard--27ef156c1bdbe573" data-passage="hazard">O(q)</td><td data-passage="hazard">없음</td><td id="passage-hazard--6f8cb8c69f623f34" data-passage="hazard">모든 offset, 넣는 순서 무관(끼워 넣기 가능)</td><td id="passage-hazard--a0fb27c0b7b78a22" data-passage="hazard">알고리즘 5.1, LLVM pipeliner의 MRT(6장)</td></tr>
+          <tr><td id="passage-hazard--cc320c3eefd0c92a" data-passage="hazard">cycle별 scoreboard(미래의 예약량을 추적하는 표)</td><td id="passage-hazard--9a1748bed4d52a71" data-passage="hazard">O(q), bit 연산</td><td data-passage="hazard">없음</td><td id="passage-hazard--7920242bdce57449" data-passage="hazard">미래 cycle의 점유를 bit로</td><td id="passage-hazard--c426be863a3ff02f" data-passage="hazard">LLVM <code>ScoreboardHazardRecognizer</code>, Peano <code>AIEHazardRecognizer</code></td></tr>
+          <tr><td id="passage-hazard--920c69aca5c923a9" data-passage="hazard">자원 자동기계 (정의 5.5)</td><td data-passage="hazard">표 조회 1번</td><td id="passage-hazard--740c5d027692d8fb" data-passage="hazard">build 때 상태·전이표</td><td id="passage-hazard--3ff7dfd24aae3be9" data-passage="hazard">발행 cycle이 줄지 않는 순서(역방향은 별도 자동기계)</td><td id="passage-hazard--9589c3b111985021" data-passage="hazard">GCC <code>genautomata</code></td></tr>
+          <tr><td id="passage-hazard--8670a80275232d29" data-passage="hazard">packet 자동기계</td><td data-passage="hazard">표 조회 1번</td><td id="passage-hazard--440ad165ef849a8b" data-passage="hazard">build 때 결정화</td><td id="passage-hazard--d32e7d70b4b262c3" data-passage="hazard">packet 하나 안의 유닛 배정. 진행 전이 없음</td><td id="passage-hazard--ed3d711e501cf848" data-passage="hazard">LLVM <code>DFAPacketizer</code></td></tr>
+        </tbody>
+      </table></div>
+            </details>
+      <p id="passage-hazard--a4ac5139afbc5bba" data-passage="hazard">scoreboard는 여러 cycle의 점유를 직접 기록한다. 자원 자동기계는 같은 상태와 입력에서 다음 상태가 하나로 정해지는 <strong>결정 유한 자동기계(DFA)</strong>로 만들 수 있다. 전이표를 미리 계산하면 전이마다 표를 한 번 조회하지만, 상태가 많을수록 생성 비용과 표 크기가 커진다. LLVM의 packet DFA는 한 packet 안의 유닛 배정만 검사한다(5.7.2절). 같은 우선순위로 같은 자원 제약을 검사한다면, 검사 방법을 바꿔도 배치 결과는 같다.</p>
+      <div class="widget" data-widget="axpy" data-n="8" data-mulocc="3" data-view="bars"></div>
+      <div id="passage-hazard--cb8aef3f68a6729e" data-passage="hazard" class="practice"><span class="head">실습 5.1</span>
+        <p id="passage-hazard--fe891ce50b0f609d" data-passage="hazard">위 위젯은 곱셈 점유를 3으로 둔 예제 루프를 막대 보기로 연다. 완료 시간 28과, 곱셈 막대 아래 점유 띠가 3 cycle씩 이어져 다음 곱셈이 그 끝에서 시작하는 것을 확인하라. 그림 5.2의 상태로 말하면 곱셈은 빈 상태에서만 발행된다. <strong>MUL 점유</strong>를 2와 1로 바꾸어 완료 시간이 2(N − 1) + 7과 N + 6이 되는지도 보라.</p>
+      </div>
+      <div id="passage-hazard--15e07360214d407d" data-passage="hazard" class="practice"><span class="head">연습 문제 5.4</span>
+        <p id="passage-hazard--d5f4df44f99909bf" data-passage="hazard">예제 5.3의 기계에서 WB 행만 보는 자원 자동기계를 생각하자. offset 0의 예약은 새로 발행하는 어떤 연산과도 충돌하지 않으므로 무시한다. cycle이 시작될 때(진행 전이 직후) 나타날 수 있는 상태는 몇 개인가?</p>
+      </div>
+
+
+      <h2 data-passage="trap" id="trap"><span class="sec">5.5</span>greedy-trap의 완료 시간 분석</h2>
+      <p id="passage-trap--6a12916e5db93055" data-passage="trap">8 cycle에 끝나는 list 스케줄에서 마지막 store s1이 어떤 선행 연산을 기다렸는지 거슬러 올라가면 n4, n1, n0에 닿는다. 이 경로 자체에는 6 cycle이 들고, n1이 cycle 1에 ADD를, n4가 cycle 3에 MUL을 기다려 2 cycle이 더 든다. 7 cycle에 끝나는 최적 스케줄에서는 같은 경로의 n0만 1 cycle 기다린다. 일반적으로 어느 경로를 거슬러 올라갈지는 각 시간표에서 선행 연산이 끝나는 시각에 따라 달라진다.</p>
+      <div id="passage-trap--845a1ff331055ac4" data-passage="trap" class="prop"><span class="head">성질 5.4 (list 스케줄의 분해)</span>
+        <p id="passage-trap--94db89bd222ee299" data-passage="trap">모든 edge 지연이 1 이상이라 하자(5.1절의 가정). 합법 스케줄 σ에서 v<sub>k</sub>를 σ(v) + ε(v) = T(σ)인 연산으로 잡고, v<sub>i</sub>에 선행이 있으면 v<sub>i−1</sub>을 준비 시각 r(v<sub>i</sub>)를 정하는 선행으로 잡는다(정의 5.2). 선행이 없는 v<sub>0</sub>에서 멈추면 경로 P = v<sub>0</sub> → … → v<sub>k</sub>와 b<sub>i</sub> = σ(v<sub>i</sub>) − r(v<sub>i</sub>) ≥ 0에 대해</p>
+        <div id="passage-trap--78b35c3185ff20e3" data-passage="trap" class="math">T(σ) = len(P) + Σ<sub>i</sub> b<sub>i</sub></div>
+        <p id="passage-trap--8eeccd27e6a23d6c" data-passage="trap">이다. len(P)는 정의 4.7의 경로 길이다. σ가 알고리즘 5.1의 결과이면, 구간 [r(v<sub>i</sub>), σ(v<sub>i</sub>))의 모든 cycle t에서 v<sub>i</sub>는 ready였고 검사에 실패했다. 곧 v<sub>i</sub>가 쓰는 어떤 자원과 offset에서, 그때까지 예약된 양에 v<sub>i</sub>의 몫을 더하면 그 자원의 용량을 넘었다.</p>
+        <details class="impl"><summary>증명</summary>
+        <p id="passage-trap--4cf76b120c0ea7e1" data-passage="trap" class="proof">r(v<sub>0</sub>) = 0이고 r(v<sub>i</sub>) = σ(v<sub>i−1</sub>) + ℓ(v<sub>i−1</sub>, v<sub>i</sub>)이므로 σ(v<sub>i</sub>) = σ(v<sub>i−1</sub>) + ℓ(v<sub>i−1</sub>, v<sub>i</sub>) + b<sub>i</sub>다. i = 1부터 k까지 더하고 σ(v<sub>0</sub>) = r(v<sub>0</sub>) + b<sub>0</sub> = b<sub>0</sub>을 쓰면 σ(v<sub>k</sub>) = Σ ℓ(v<sub>i−1</sub>, v<sub>i</sub>) + Σ<sub>i</sub> b<sub>i</sub>이고, 양변에 ε(v<sub>k</sub>)를 더하면 첫 주장이 나온다. 둘째 주장: t ∈ [r(v<sub>i</sub>), σ(v<sub>i</sub>))이면 v<sub>i</sub>의 모든 선행 u는 σ(u) ≤ t − ℓ(u, v<sub>i</sub>) &lt; t에 배치되었고(지연 ≥ 1) σ(u) + ℓ(u, v<sub>i</sub>) ≤ t이므로 v<sub>i</sub>는 cycle t에 ready였다. 그런데도 cycle t에 배치되지 않았으므로 검사에 실패했다. 둘째 주장의 논증은 경로 위에 있지 않은 연산에도 그대로 성립한다.</p>
+        </details>
+      </div>
+      <p id="passage-trap--1569173e0a3359ef" data-passage="trap">len(P) ≤ h(v<sub>0</sub>) ≤ max h이므로, 완료 시간이 경로 하한을 넘는 양은 경로 하나 위에서 자원 때문에 막힌 cycle의 수를 넘지 않는다. 그림 5.3은 greedy-trap의 두 스케줄을 이렇게 분해한 것이다.</p>
+      <figure class="diagram">
+        <svg viewBox="0 0 640 262" role="img" aria-label="list 스케줄과 최적 스케줄을 임계 경로 n0, n1, n4, s1을 따라 분해한 그림. list는 cycle 1과 3에 막히고, 최적은 cycle 0에 한 번 막힌다">
+          <g font-size="12" class="mono muted" text-anchor="middle">
+            <text x="138" y="26">0</text><text x="194" y="26">1</text><text x="250" y="26">2</text><text x="306" y="26">3</text><text x="362" y="26">4</text><text x="418" y="26">5</text><text x="474" y="26">6</text><text x="530" y="26">7</text><text x="586" y="26">8</text>
+          </g>
+          <g class="grid"><line x1="110" y1="32" x2="110" y2="208"/><line x1="166" y1="32" x2="166" y2="208"/><line x1="222" y1="32" x2="222" y2="208"/><line x1="278" y1="32" x2="278" y2="208"/><line x1="334" y1="32" x2="334" y2="208"/><line x1="390" y1="32" x2="390" y2="208"/><line x1="446" y1="32" x2="446" y2="208"/><line x1="502" y1="32" x2="502" y2="208"/><line x1="558" y1="32" x2="558" y2="208"/><line x1="614" y1="32" x2="614" y2="208"/></g>
+          <text x="8" y="66" font-size="13" font-weight="700">list (8)</text>
+          <rect x="111" y="46" width="54" height="30" rx="4" fill="var(--c-add)"/><text x="138" y="66" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n0</text>
+          <rect x="167" y="46" width="54" height="30" rx="4" style="fill:var(--warn-bg);stroke:var(--bad);stroke-width:2"/><text x="194" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:var(--bad)">막힘</text>
+          <rect x="223" y="46" width="54" height="30" rx="4" fill="var(--c-add)"/><text x="250" y="66" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n1</text>
+          <rect x="279" y="46" width="54" height="30" rx="4" style="fill:var(--warn-bg);stroke:var(--bad);stroke-width:2"/><text x="306" y="66" text-anchor="middle" font-size="12" font-weight="700" style="fill:var(--bad)">막힘</text>
+          <rect x="335" y="46" width="166" height="30" rx="4" fill="var(--c-mul)"/><text x="418" y="66" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n4 (지연 3)</text>
+          <rect x="503" y="46" width="54" height="30" rx="4" fill="var(--c-st)"/><text x="530" y="66" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">s1</text>
+          <g font-size="12" text-anchor="middle"><text x="194" y="94">ADD ← n2</text><text x="306" y="94">MUL ← n5</text></g>
+          <text x="8" y="156" font-size="13" font-weight="700">최적 (7)</text>
+          <rect x="111" y="136" width="54" height="30" rx="4" style="fill:var(--warn-bg);stroke:var(--bad);stroke-width:2"/><text x="138" y="156" text-anchor="middle" font-size="12" font-weight="700" style="fill:var(--bad)">막힘</text>
+          <rect x="167" y="136" width="54" height="30" rx="4" fill="var(--c-add)"/><text x="194" y="156" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n0</text>
+          <rect x="223" y="136" width="54" height="30" rx="4" fill="var(--c-add)"/><text x="250" y="156" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n1</text>
+          <rect x="279" y="136" width="166" height="30" rx="4" fill="var(--c-mul)"/><text x="362" y="156" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">n4 (지연 3)</text>
+          <rect x="447" y="136" width="54" height="30" rx="4" fill="var(--c-st)"/><text x="474" y="156" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">s1</text>
+          <g font-size="12" text-anchor="middle"><text x="138" y="184">ADD ← n2</text></g>
+          <rect x="110" y="226" width="22" height="13" rx="2" fill="var(--c-add)"/><text x="138" y="237" font-size="12" class="muted">임계 경로 연산의 지연·extent (합 6)</text>
+          <rect x="370" y="226" width="22" height="13" rx="2" style="fill:var(--warn-bg);stroke:var(--bad);stroke-width:1.5"/><text x="398" y="237" font-size="12" class="muted">준비됐지만 자원이 차 있던 cycle</text>
+        </svg>
+        <figcaption id="passage-trap--a6b0228da37a9fe3" data-passage="trap">그림 5.3 임계 경로 n0 → n1 → n4 → s1을 따라 두 스케줄을 분해한 것(성질 5.4). 막대의 길이를 더하면 경로 길이 6이고, 막힌 cycle이 list에는 둘, 최적에는 하나 있다. 막힌 cycle 아래에는 그 자원을 먼저 가져간 연산을 적었다.</figcaption>
+      </figure>
+      <div id="passage-trap--94ba3de1fe7e8f88" data-passage="trap" class="example"><span class="head">예제 5.6 (8 = 6 + 2, 7 = 6 + 1)</span>
+        <p id="passage-trap--f437fd0f438153b1" data-passage="trap">list 스케줄은 s1이 cycle 7에 발행되어 cycle 8에 끝난다. s1이 기다린 n4부터 준비 시각을 정한 선행을 거슬러 올라간다.</p>
+        <ul>
+          <li id="passage-trap--4a47ad7f319d71c4" data-passage="trap">n4는 n1의 결과를 읽을 수 있는 2 + 1 = 3과 n2의 결과를 읽을 수 있는 1 + 1 = 2 중 늦은 시각 3부터 ready다. n5가 그때 MUL을 써서 n4는 4에 발행한다.</li>
+          <li id="passage-trap--9576a8d5068dc403" data-passage="trap">n1은 n0의 결과가 준비되는 cycle 1부터 ready다. n2가 그때 ADD를 써서 n1은 2에 발행한다.</li>
+        </ul>
+        <p id="passage-trap--e29ccd8b52ba28b7" data-passage="trap">n0와 s1은 ready가 되는 cycle에 바로 발행한다. 따라서 경로 길이 1 + 1 + 3 + 1 = 6에 대기 2를 더한 8 cycle이다. 최적 스케줄에서는 n0만 cycle 0에 n2 때문에 1 cycle 기다려 7 cycle이 된다.</p>
+      </div>
+      <p id="passage-trap--6ba90f993a8faab3" data-passage="trap">두 시간표의 비교는 7 cycle이 가능한 결과임을 보여 준다. 다음 성질은 가능한 모든 스케줄에서 7 cycle 이상이 필요함을 보인다.</p>
+      <div id="passage-trap--89d1938cd45f3125" data-passage="trap" class="prop"><span class="head">성질 5.5 (greedy-trap의 최적값)</span>
+        <p id="passage-trap--bbaf68236059108c" data-passage="trap">greedy-trap의 모든 합법 스케줄 σ에 대해 (가) T(σ) ≥ 7이고, (나) T(σ) ≥ σ(n2) + 7이다. 따라서 최적 완료 시간은 7이고, n2를 cycle 0에 두지 않는 스케줄은 모두 8 이상이다.</p>
+        <details class="impl"><summary>증명: 6 cycle이 불가능한 이유</summary>
+        <p id="passage-trap--751c19dc5814495a" data-passage="trap" class="proof">(가) T(σ) = 6인 합법 스케줄이 있다고 하자. 성질 4.4에 따라 모든 v에 대해 σ(v) ≤ 6 − h(v)다. h(n0) = 6이므로 σ(n0) = 0이다. h(n1) = 5이므로 σ(n1) ≤ 1이고, σ(n1) ≥ σ(n0) + 1 = 1이므로 σ(n1) = 1이다. h(n4) = 4이므로 σ(n4) ≤ 2이고, σ(n4) ≥ σ(n1) + 1 = 2이므로 σ(n4) = 2다. n4는 n2의 값도 읽으므로 σ(n2) ≤ σ(n4) − 1 = 1이다. 그런데 n2는 ADD를 쓰는 copy이고, ADD는 cycle 0에 n0가, cycle 1에 n1이 쓰고 있다. n2를 둘 cycle이 없으므로 모순이다. 6 미만은 성질 4.4(T ≥ h(n0) = 6)에 의해 처음부터 불가능하다.</p>
+        <p id="passage-trap--0efe5e58feb1ede1" data-passage="trap">(나) 곱셈 n3, n4, n5는 모두 n2의 값을 읽으므로 σ(n2) + 1 이후에 발행된다. MUL은 하나이고 곱셈은 MUL을 1 cycle씩 쓰므로 세 곱셈은 서로 다른 세 cycle을 차지하고, 가장 늦은 곱셈은 σ(n2) + 3 이후에 발행된다. 그 곱셈의 결과를 store가 읽으므로 store는 σ(n2) + 6 이후에 발행되고, extent 1을 더하면 T(σ) ≥ σ(n2) + 7이다.</p>
+        <p id="passage-trap--62a1591000a3fc56" data-passage="trap">표 5.2의 7 cycle 스케줄이 합법이므로 최적은 7이다.</p>
+        </details>
+      </div>
+      <p id="passage-trap--f888ee0258ef0f4a" data-passage="trap">높이는 n2에서 시작하는 경로를 5 cycle로 센다. 성질 5.5(나)는 세 곱셈에 필요한 MUL 사용 cycle을 더 반영해 7 cycle을 얻는다. 의존 경로와 자원 수요를 따로 세면 하한은 max(6, 3) = 6이고, 둘을 함께 보면 최적값 7을 설명할 수 있다.</p>
+      <div class="widget" data-widget="greedy" data-tab="list"></div>
+      <div id="passage-trap--4cbf827e5ff58e54" data-passage="trap" class="practice"><span class="head">실습 5.2</span>
+        <p id="passage-trap--2b64fa15d4252989" data-passage="trap">위 위젯의 <strong>list 단계 실행</strong> 탭에서 <strong>한 cycle 진행</strong>을 여덟 번 눌러 ready 집합과 배치를 그림 5.1과 맞추어 보라. 이어서 <strong>직접 배치</strong> 탭에서 표 5.2의 7 cycle 스케줄을 입력해 위반이 없음을 확인하고, n2를 1로 바꾸었을 때 어떤 배치로도 7이 되지 않는 것을 성질 5.5(나)로 설명하라. 마지막으로 6 cycle 스케줄을 시도해 성질 5.5(가)의 어느 단계에서 막히는지 보라.</p>
+      </div>
+      <div id="passage-trap--fe61a52b2b54c931" data-passage="trap" class="practice"><span class="head">연습 문제 5.5</span>
+        <p id="passage-trap--41e6df4842561d89" data-passage="trap">greedy-trap에서 store s2를 지워 n5의 결과를 아무도 읽지 않게 하면, list scheduling과 최적의 완료 시간은 각각 얼마인가? 성질 5.5의 두 논증 가운데 어느 것이 그대로 성립하는가?</p>
+      </div>
+
+
+      <h2 data-passage="nondelay" id="nondelay"><span class="sec">5.6</span>non-delay 스케줄과 스케줄링 방향</h2>
+      <p id="passage-nondelay--ed1e1b0c33b93793" data-passage="nondelay">예제 5.7에서 cycle 0에 준비된 곱셈 b를 발행하면, MUL을 3 cycle 점유해 다음 cycle에 준비되는 곱셈 a가 밀린다. b를 바로 놓으면 9 cycle, MUL을 한 cycle 비워 두고 a를 먼저 놓으면 8 cycle이다. 가능한 연산을 일부러 미루지 않는 시간표를 <strong>non-delay 스케줄</strong>이라 한다. 이 미룸은 컴파일러가 정한 배치이며, 실행 중에 생기는 stall과 구분한다.</p>
+      <div id="passage-nondelay--db522813d4b34ef8" data-passage="nondelay" class="def"><span class="head">정의 5.6 (non-delay 스케줄, delay 스케줄)</span>
+        <p id="passage-nondelay--5cb0a5218c054996" data-passage="nondelay">합법 스케줄 σ에서 연산 v와 cycle t가 r(v) ≤ t &lt; σ(v)를 만족한다고 하자. σ(w) ≤ t인 연산 w만 σ대로 놓은 기계에 v를 cycle t에 더 놓아도 (R)이 성립하면, σ는 t에서 v를 미뤘다고 한다. 미룬 곳이 하나도 없는 스케줄을 non-delay 스케줄, 하나라도 있는 스케줄을 delay 스케줄이라 한다.</p>
+      </div>
+      <div id="passage-nondelay--fe5b56387b9c9969" data-passage="nondelay" class="prop"><span class="head">성질 5.6 (list scheduling은 non-delay 스케줄을 만든다)</span>
+        <p id="passage-nondelay--8ca099498635a06d" data-passage="nondelay">모든 edge 지연이 1 이상이면(5.1절의 가정), 우선순위 함수가 무엇이든 알고리즘 5.1(top-down)의 결과는 non-delay 스케줄이다. 따라서 모든 최적 스케줄이 delay 스케줄인 입력에서는 어떤 우선순위로도 알고리즘 5.1이 최적에 닿지 못한다.</p>
+        <details class="impl"><summary>증명</summary>
+        <p id="passage-nondelay--f71a9e4cb116537d" data-passage="nondelay" class="proof">r(v) ≤ t &lt; σ(v)이면 성질 5.4의 둘째 주장에 의해 v는 cycle t에 ready였고 검사에 실패했다. 실패한 검사는 그 시점까지 배치된 연산, 곧 t보다 앞선 cycle의 연산과 cycle t에 v보다 먼저 배치된 연산의 예약에 대한 것이다. 이 연산들은 모두 σ(w) ≤ t를 만족한다. σ(w) ≤ t인 연산을 더 넣으면 used는 줄지 않으므로, σ(w) ≤ t인 연산 전부에 대해서도 v는 t에 들어가지 않는다. 둘째 주장은 첫째 주장에서 바로 나온다.</p>
+        </details>
+      </div>
+      <p id="passage-nondelay--b59b8f3e9c62a450" data-passage="nondelay">최적이 delay 스케줄뿐인 입력은 실제로 있다. 점유가 긴 유닛을 덜 급한 연산이 먼저 차지하는 경우다.</p>
+      <div id="passage-nondelay--9a287fa455356aec" data-passage="nondelay" class="example"><span class="head">예제 5.7 (자원을 비워 두어야 하는 입력)</span>
+        <p id="passage-nondelay--cab235d31c42affa" data-passage="nondelay">곱셈이 MUL을 3 cycle 점유하는 기계를 쓴다. 프로그램은 사슬 x = copy 1, a = x × 2, a1 = a + 1, a2 = a1 + 1, sa: y[0] ← a2와, 이와 무관한 b = 5 × 6, sb: y[1] ← b다. 임계 경로는 앞의 사슬이다. b는 cycle 0에 ready이고 그때 MUL이 비어 있으므로, 모든 non-delay 스케줄은 b를 cycle 0에 둔다. 그러면 MUL이 0–2에 묶여 a는 3 이후에, a1, a2, store는 6, 7, 8 이후에 발행되어 완료 시간이 9 이상이다. list scheduling은 정확히 9를 낸다(표 5.6). cycle 0에 MUL을 비워 두고 a를 1에, b를 4에 두면 완료 시간은 8이다(표 5.6). b를 a보다 먼저 두면 a가 b의 점유 뒤로 밀려 9 이상이고, a 뒤에 두면 b ≥ 4이고 그 store가 7 이후라서 8 이상이므로 8이 최적이다.</p>
+      </div>
+      <div class="tbl-wrap"><table class="sched">
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem;font-family:var(--font)">표 5.6 예제 5.7의 non-delay 스케줄(9)과 최적 delay 스케줄(8). 괄호는 앞서 발행된 곱셈의 MUL 점유다</caption>
+        <thead><tr><th rowspan="2">cycle</th><th colspan="3">list = non-delay (9)</th><th colspan="3">최적 = delay (8)</th></tr>
+        <tr><th>ADD</th><th>MUL</th><th>ST</th><th>ADD</th><th>MUL</th><th>ST</th></tr></thead>
+        <tbody>
+          <tr class="hl"><td id="passage-nondelay--5feceb66ffc86f38" data-passage="nondelay" class="c">0</td><td data-passage="nondelay"><span class="op add">x</span></td><td data-passage="nondelay"><span class="op mul">b</span></td><td></td><td data-passage="nondelay"><span class="op add">x</span></td><td></td><td></td></tr>
+          <tr><td id="passage-nondelay--6b86b273ff34fce1" data-passage="nondelay" class="c">1</td><td></td><td data-passage="nondelay">(b)</td><td></td><td></td><td data-passage="nondelay"><span class="op mul">a</span></td><td></td></tr>
+          <tr><td id="passage-nondelay--d4735e3a265e16ee" data-passage="nondelay" class="c">2</td><td></td><td data-passage="nondelay">(b)</td><td></td><td></td><td data-passage="nondelay">(a)</td><td></td></tr>
+          <tr><td id="passage-nondelay--4e07408562bedb8b" data-passage="nondelay" class="c">3</td><td></td><td data-passage="nondelay"><span class="op mul">a</span></td><td data-passage="nondelay"><span class="op st">sb</span></td><td></td><td data-passage="nondelay">(a)</td><td></td></tr>
+          <tr><td id="passage-nondelay--4b227777d4dd1fc6" data-passage="nondelay" class="c">4</td><td></td><td data-passage="nondelay">(a)</td><td></td><td data-passage="nondelay"><span class="op add">a1</span></td><td data-passage="nondelay"><span class="op mul">b</span></td><td></td></tr>
+          <tr><td id="passage-nondelay--ef2d127de37b942b" data-passage="nondelay" class="c">5</td><td></td><td data-passage="nondelay">(a)</td><td></td><td data-passage="nondelay"><span class="op add">a2</span></td><td data-passage="nondelay">(b)</td><td></td></tr>
+          <tr><td id="passage-nondelay--e7f6c011776e8db7" data-passage="nondelay" class="c">6</td><td data-passage="nondelay"><span class="op add">a1</span></td><td></td><td></td><td></td><td data-passage="nondelay">(b)</td><td data-passage="nondelay"><span class="op st">sa</span></td></tr>
+          <tr><td id="passage-nondelay--7902699be42c8a8e" data-passage="nondelay" class="c">7</td><td data-passage="nondelay"><span class="op add">a2</span></td><td></td><td></td><td></td><td></td><td data-passage="nondelay"><span class="op st">sb</span></td></tr>
+          <tr><td id="passage-nondelay--2c624232cdd22177" data-passage="nondelay" class="c">8</td><td></td><td></td><td data-passage="nondelay"><span class="op st">sa</span></td><td></td><td></td><td></td></tr>
+        </tbody>
+      </table></div>
+      <p id="passage-nondelay--50d6c72bce7ae8dd" data-passage="nondelay">a를 실행하지 않는다면 MUL을 비워 둘 이득이 없다. b와 그 결과를 읽는 store가 함께 늦어진다. 어느 쪽이 나은지는 후보를 기다려서 얻는 이득에 달려 있다. 14장의 정확 탐색에서는 두 배치를 모두 살펴볼 수 있다.</p>
+      <details class="impl"><summary>보충: 위상 순서로 8 cycle 배치를 얻는 과정</summary>
+      <p id="passage-nondelay--2a59f4e6319f5cd4" data-passage="nondelay">높이로 순위를 매기면 h(x) = 7, h(a) = 6, h(b) = 4, h(a1) = 3, h(a2) = 2, h(sa) = h(sb) = 1이다. 5.2절에서 소개한 위상 순서 방식은 높은 순서대로 하나씩 꺼내 가장 이른 합법 cycle에 놓는다. 먼저 x를 0, a를 1에 놓으면 a가 MUL을 cycle 1–3에 예약한다. 다음 후보 b는 cycle 0–3 어디서 시작해도 이 예약과 겹쳐 4에 놓인다. 나머지는 a1 4, a2 5, sa 6, sb 7에 놓여 8 cycle에 끝난다.</p>
+      <p id="passage-nondelay--920a6e32a582ba91" data-passage="nondelay">이 방식에서는 먼저 배치한 a가 cycle 1에 발행하는데도 b의 cycle 0 발행을 막는다. 성질 5.6의 증명은 cycle t에 실패한 후보를 막는 연산이 이미 cycle t까지 발행했음을 사용하므로, 그 결론은 이 방식에 그대로 적용할 수 없다.</p>
+      </details>
+      <p id="passage-nondelay--09b829318beb04b7" data-passage="nondelay">지금까지는 cycle 0에서 시작해 앞으로 채웠다(top-down, forward). 반대로 끝에서부터 후행을 먼저 배치할 수도 있다(bottom-up, backward). 예제 5.7에서는 마지막 store 둘이 첫 후보가 된다. sb를 먼저 고르면 그 입력을 만드는 b 쪽 연산을 뒤에서부터 배치하고, sa를 먼저 고르면 a 쪽 사슬에 먼저 자리를 준다. 이 선택이 MUL을 언제 비워 둘 수 있는지에 영향을 준다.</p>
+      <p id="passage-nondelay--4824d9b23c5a3896" data-passage="nondelay">끝에서부터 고르면 값을 만드는 연산을 소비자 가까이에 둘 여지가 생겨 수명이 짧아지기 쉽다. 그러나 역방향에서도 후보 선택은 필요하다. 아래의 8·9 cycle 비교는 같은 입력에서 첫 store의 선택이 결과를 바꾸는 예다<cite data-ref="cooper2011" data-loc="12.3.5절"></cite>.</p>
+      <details class="impl"><summary>형식화: 시간·edge·예약표를 뒤집기</summary><p id="passage-nondelay--08eda34bd48246e1" data-passage="nondelay">bottom-up은 알고리즘 5.1을 시간을 뒤집은 그래프에 적용한다. 뒤집은 시각을 τ(v) = T − σ(v) − ε(v)로 두면 edge (u, v)는 뒤집은 그래프에서 v에서 u로 가고 지연은 ℓ(u, v) + ε(v) − ε(u)가 된다. 각 자원(발행 자원 포함)의 예약 offset k는 연산의 extent 안에서 ε(v) − 1 − k로 바꾼다. 완료 시간 T는 미리 알 수 없으므로, τ를 0부터 정해 모두 배치한 뒤 T = max<sub>v</sub> (τ(v) + ε(v))로 두고 σ(v) = T − τ(v) − ε(v)로 되돌린다. 후행이 모두 배치된 연산이 ready가 되고, 우선순위는 높이 대신 시작에서의 거리, 곧 가장 이른 시각 e(v)를 쓰며 큰 것을 먼저 둔다. 성질 5.3이 가정한 발행 순서가 거꾸로 되므로, 자동기계를 쓰려면 예약표를 뒤집은 역방향 자동기계가 필요하다(5.4절).</p></details>
+      <p id="passage-nondelay--09a9abbbec933547" data-passage="nondelay">예제 5.7을 끝에서부터 채워도 첫 선택이 중요하다. sb를 먼저 고르면 표 5.6의 8 cycle 스케줄을 얻고, sa를 먼저 고르면 9 cycle을 얻는다. e(sa) = 6, e(sb) = 3이므로 bottom-up의 기본 키(e(v)가 큰 것 먼저)는 sa를 골라 9를 내고, 8은 e(v)가 작은 sb를 먼저 둘 때 나온다.</p>
+      <p id="passage-nondelay--fd33366bab7f54fe" data-passage="nondelay">뒤집은 edge 지연이 모두 1 이상이면 bottom-up의 결과는 역방향 시간에서 non-delay다(성질 5.6). 정방향으로 읽으면 의도적으로 자원을 비운 스케줄일 수 있다. 각 방향에서 최적을 얻으려면 그 방향의 non-delay 스케줄 중에 최적해가 있어야 한다.</p>
+      <p id="passage-nondelay--0f444ca3b2fbace6" data-passage="nondelay">양방향 스케줄러는 처음과 끝에서 모두 후보를 고른다. 어느 경계에서 배치할지 비교하고, 각 경계의 의존과 예약을 갱신한다. 두 시간표를 합칠 때 실제 자원 사용과 발행 순서가 맞는지도 확인한다.</p>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 5.7 스케줄링 방향의 비교</caption>
+        <thead><tr><th>방향</th><th>ready의 뜻</th><th>우선순위의 기본 키</th><th>자원 검사</th><th>경향</th><th>기본값으로 쓰는 곳</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-nondelay--00acddb005be2e06" data-passage="nondelay">top-down</td><td id="passage-nondelay--88fc56d3ded8c04c" data-passage="nondelay">선행이 배치되고 지연이 지남</td><td id="passage-nondelay--937d0d6fb6cc2d01" data-passage="nondelay">높이 h(v)</td><td id="passage-nondelay--8374158a7a604dc2" data-passage="nondelay">정방향 자동기계</td><td id="passage-nondelay--43fd129dfc0645c2" data-passage="nondelay">값을 일찍 만들어 수명이 길어지기 쉬움</td><td id="passage-nondelay--0c5305891e3f580e" data-passage="nondelay">알고리즘 5.1, LLVM <code>PostGenericScheduler</code></td></tr>
+          <tr><td id="passage-nondelay--e83abbd30e2fae1d" data-passage="nondelay">bottom-up</td><td id="passage-nondelay--c882e34dd728a8cc" data-passage="nondelay">후행이 배치되고 뒤집은 지연이 지남</td><td id="passage-nondelay--cabffda363fd66ab" data-passage="nondelay">가장 이른 시각 e(v)</td><td id="passage-nondelay--88216f4f1ff7e2cb" data-passage="nondelay">역방향 자동기계</td><td id="passage-nondelay--25557f0e00a07ab9" data-passage="nondelay">값을 소비자 가까이 두어 수명이 짧아지기 쉬움</td><td id="passage-nondelay--412a9f15278df051" data-passage="nondelay">LLVM <code>GenericScheduler</code>, Peano 할당 뒤(post-RA)</td></tr>
+          <tr><td id="passage-nondelay--f88da7085028ac20" data-passage="nondelay">bidirectional</td><td id="passage-nondelay--ce623cb3f4226858" data-passage="nondelay">두 경계 각각</td><td id="passage-nondelay--1cb1231c79f91667" data-passage="nondelay">두 후보를 비교</td><td id="passage-nondelay--72a1191b94a84843" data-passage="nondelay">두 경계의 상태</td><td id="passage-nondelay--17ebcb7d353a7994" data-passage="nondelay">두 끝의 임계 경로를 함께 봄</td><td id="passage-nondelay--8614eddbc6423ca4" data-passage="nondelay">LLVM VLIW 스케줄러(Hexagon)</td></tr>
+        </tbody>
+      </table></div>
+      <div id="passage-nondelay--3197799f17d1e78a" data-passage="nondelay" class="practice"><span class="head">연습 문제 5.6</span>
+        <p id="passage-nondelay--affeb79a2bede895" data-passage="nondelay">예제 5.7에서 b의 결과를 store하지 않는다고 하자(곱셈 b의 extent 3은 그대로). non-delay 스케줄의 최소 완료 시간과 최적 완료 시간은 각각 얼마인가?</p>
+      </div>
+
+
+      <h2 data-passage="implementations" id="implementations"><span class="sec">5.7</span>실제 구현: list scheduler와 packet</h2>
+      <p id="passage-implementations--00cb3c43c76358e1" data-passage="implementations">실제 구현을 읽을 때는 세 가지를 확인한다. 어떤 후보를 먼저 고르는가, 어떤 자원 상태를 검사하는가, 함께 발행할 연산을 언제 묶는가. 소스의 LLVM <code>MachineInstr</code>와 GCC <code>insn</code>은 교재의 연산, Hexagon의 packet은 명령어(bundle)에 해당한다.</p>
+      <p id="passage-implementations--03314565ab32c734" data-passage="implementations">버전을 고정한 소스를 사용한다<cite data-ref="llvm-snapshot"></cite><cite data-ref="gcc-snapshot"></cite><cite data-ref="llvm-aie-snapshot"></cite>. 함수의 줄 번호는 <a href="#source-lines">장 노트의 소스 위치 표</a>에 있다.</p>
+      <h3 data-passage="impl-llvm" id="impl-llvm"><span class="sec">5.7.1</span>LLVM MachineScheduler</h3>
+      <p id="passage-impl-llvm--db8a7a88ea5aef2b" data-passage="impl-llvm">LLVM의 할당 전 스케줄러는 배치가 동시에 보관해야 할 값의 수를 늘리는지 본다. 할당 뒤의 핵심은 이미 정해진 물리 레지스터에서 읽기와 기록의 순서를 지키는 것이다. 실제 우선순위와 배치 방향은 타깃과 이 패스의 설정에 따라 달라진다.</p>
+      <p id="passage-impl-llvm--d7d77f2e17130ad0" data-passage="impl-llvm">이 차이는 <a href="ch04-deps.html#ir-contract">4.1.3절</a>의 IR별 의존과 <a href="ch07-registers.html#phase">7.3절</a>의 스케줄·할당 순서로 이어진다.</p>
+      <details class="impl"><summary>명세·소스에서 확인할 곳</summary>
+      <p id="passage-impl-llvm--58f3d30d2d9f130d" data-passage="impl-llvm"><strong>무엇을 구현하나.</strong> 블록을 영역으로 나누어 list scheduling을 한다. register allocation 전의 <code>GenericScheduler</code>는 기본이 bottom-up이다. <code>initPolicy</code>의 주석은 범용 target에서는 더 단순하고 그 방향으로 구현된 컴파일 시간 최적화가 더 많아서 bottom-up을 기본으로 한다고 적는다<cite data-ref="llvm-snapshot" data-loc="MachineScheduler.cpp · GenericScheduler::initPolicy"></cite>. allocation 뒤의 <code>PostGenericScheduler</code>는 먼저 구현되었고 기존 target이 그 동작을 기대하므로 top-down이 기본이다<cite data-ref="llvm-snapshot" data-loc="MachineScheduler.cpp · PostGenericScheduler::initPolicy"></cite>. 방향은 subtarget이 바꾸거나 <code>-misched-prera-direction</code>(topdown, bottomup, bidirectional)으로 강제할 수 있고, 양방향 선택은 <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachineScheduler.cpp#L4395"><code>pickNodeBidirectional</code></a>이 맡는다.</p>
+      <p id="passage-impl-llvm--7e71e80c19ddc309" data-passage="impl-llvm"><strong>어디를 읽나.</strong> 방향마다 하나씩 있는 <code>SchedBoundary</code>가 현재 cycle과 두 대기열 <code>Available</code>, <code>Pending</code>을 가진다. LLVM의 <code>Pending</code>에는 준비 시각을 기다리는 연산뿐 아니라 자원 검사에 걸렸거나 <code>Available</code> 대기열의 크기 제한에 걸린 연산도 들어갈 수 있다<cite data-ref="llvm-snapshot" data-loc="MachineScheduler.cpp · SchedBoundary::releaseNode"></cite>.</p>
+      <p id="passage-impl-llvm--d8f6db9847ea4edd" data-passage="impl-llvm"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachineScheduler.cpp#L3011"><code>checkHazard</code></a>는 hazard recognizer, micro-op 수와 issue width의 비교, 예약된 자원의 다음 사용 가능 cycle을 차례로 보고, <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachineScheduler.cpp#L3160"><code>bumpCycle</code></a>은 cycle을 넘기며 recognizer의 <code>AdvanceCycle</code>(top-down)이나 <code>RecedeCycle</code>(bottom-up)을 부른다<cite data-ref="llvm-snapshot" data-loc="MachineScheduler.cpp · SchedBoundary::checkHazard, bumpCycle"></cite>. recognizer의 답은 세 가지다. <code>NoHazard</code>, 발행할 수 없음을 뜻하는 <code>Hazard</code>, 발행할 수 없고 noop이 필요함을 뜻하는 <code>NoopHazard</code>다<cite data-ref="llvm-snapshot" data-loc="ScheduleHazardRecognizer.h · HazardType"></cite>.</p>
+      <p id="passage-impl-llvm--aba57f35dd972ed0" data-passage="impl-llvm">우선순위는 <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachineScheduler.cpp#L4258"><code>GenericScheduler::tryCandidate</code></a>의 사전식 비교다. 물리 레지스터 편향, 압력 초과(RegExcess), 임계 압력(RegCritical), stall, 인접 배치(Cluster, 7장의 클러스터와 다른 뜻), 약한 edge, 최대 압력(RegMax), 자원 감소와 수요, 지연, 원래 순서의 차례로 보고, 앞 기준에서 승부가 나면 멈춘다<cite data-ref="llvm-snapshot" data-loc="MachineScheduler.cpp · GenericScheduler::tryCandidate L4258–4362"></cite>.</p>
+            </details>
+      <p id="passage-impl-llvm--1c2f648f03041810" data-passage="impl-llvm"><strong>교과서 모델과 다른 점.</strong> 할당 전 우선순위는 레지스터 압력을 먼저 비교하고, 지연은 지연에 묶인 루프를 제외하면 뒤쪽에서 비교한다. 후보 검사도 타깃에 따라 다르다. <code>releaseNode</code>에서 준비 시각이 아직 오지 않았다는 이유만으로 후보를 대기시키는 조건은 <code>MicroOpBufferSize</code> = 0일 때 적용된다. 노출 파이프라인 VLIW에서는 하드웨어가 지연을 대신 맞춰 주는지 <a href="ch03-contract.html#stall">실행 계약</a>에서 확인해야 한다.</p>
+      <h3 data-passage="impl-hexagon" id="impl-hexagon"><span class="sec">5.7.2</span>LLVM의 VLIW 경로: VLIWMachineScheduler와 packetizer</h3>
+      <p id="passage-impl-hexagon--ef63fd41f82a7ca9" data-passage="impl-hexagon">Hexagon의 양방향 스케줄러는 자원 모델로 packet을 추정하며 순서를 고른다. 뒤의 packetizer가 타깃의 slot·의존 규칙을 검사해 함께 발행할 묶음을 확정한다.</p>
+      <details class="impl"><summary>명세·소스에서 확인할 곳</summary>
+      <p id="passage-impl-hexagon--86a26157eea86528" data-passage="impl-hexagon"><strong>무엇을 구현하나.</strong> Hexagon은 범용 <code>VLIWMachineScheduler</code>에 자기 전략을 붙인다. <code>ConvergingVLIWScheduler</code>는 위와 아래 두 경계를 함께 들고 양방향으로 채우며, 기준이 결판을 내지 못하면 아래쪽을 고른다<cite data-ref="llvm-snapshot" data-loc="VLIWMachineScheduler.cpp · ConvergingVLIWScheduler::pickNodeBidrectional L880–943"></cite>. 우선순위는 정수 점수 하나 <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/VLIWMachineScheduler.cpp#L590-L757"><code>SchedulingCost</code></a>다. 지연에 묶인 영역이면 top에서는 높이에, bottom에서는 깊이(depth)에 10을 곱해 더한다. 깊이는 시작점에서 그 연산까지의 경로 길이다. 여기에 이번 packet에 자원이 남으면 가산점을, 이 연산이 막고 있는 연산 수에 비례한 점수를 더하고, 레지스터 압력만큼 뺀다<cite data-ref="llvm-snapshot" data-loc="VLIWMachineScheduler.cpp · ConvergingVLIWScheduler::SchedulingCost"></cite>.</p>
+      <p id="passage-impl-hexagon--b5a4424b7a4a5fa2" data-passage="impl-hexagon"><strong>어디를 읽나.</strong> packet 안에 자원이 남는지는 <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/VLIWMachineScheduler.cpp#L103-L142"><code>VLIWResourceModel::isResourceAvailable</code></a>이 <code>DFAPacketizer</code>에 묻는다. 그 위의 주석은 이 모델이 정확하지 않고 또 하나의 heuristic에 가깝다고 밝힌다<cite data-ref="llvm-snapshot" data-loc="VLIWMachineScheduler.cpp · VLIWResourceModel::isResourceAvailable L103–107"></cite>. packet을 확정하는 것은 스케줄 뒤의 packetizer다. <code>DFAPacketizer.h</code>의 머리 주석은 이 자동기계가 target의 <code>Schedule.td</code>에서 자동으로 만들어지고, 명령을 packet에 더할 수 있으면 해당 상태에서 전이가 있다고 설명한다<cite data-ref="llvm-snapshot" data-loc="DFAPacketizer.h · 머리 주석"></cite><cite data-ref="llvm-codegen" data-loc="VLIW Packetizer 절"></cite>.</p>
+      <p id="passage-impl-hexagon--2f1f89c363d12138" data-passage="impl-hexagon">build 때 <code>DFAPacketizerEmitter</code>가 itinerary의 단계마다 "이 유닛들 가운데 하나"라는 요구를 bit mask로 모아 비결정 자동기계를 정의하고, 범용 <code>DfaEmitter</code>가 결정화한다(<a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/utils/TableGen/DFAEmitter.h#L8-L11">DFAEmitter.h</a>)<cite data-ref="llvm-snapshot" data-loc="utils/TableGen/DFAPacketizerEmitter.cpp · getResourcesForItinerary, emitForItineraries; DFAEmitter.h"></cite>. 예제 5.5의 결정화가 이것이다.</p>
+      <p id="passage-impl-hexagon--1371ef7ab62abeb1" data-passage="impl-hexagon"><code>VLIWPacketizerList::PacketizeMIs</code>가 블록을 훑으며 자원은 자동기계에, 의존과 ISA 예외는 target hook에 묻는다. Hexagon의 hook <a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonVLIWPacketizer.cpp#L1314"><code>isLegalToPacketizeTogether</code></a>는 같은 packet 안에서 값을 넘기는 .new 형식으로 바꿀 수 있는지(<code>canPromoteToDotNew</code>)까지 따진다<cite data-ref="llvm-snapshot" data-loc="HexagonVLIWPacketizer.cpp · isLegalToPacketizeTogether, canPromoteToDotNew"></cite>.</p>
+            </details>
+      <p id="passage-impl-hexagon--f09ffb519ea02339" data-passage="impl-hexagon"><strong>교과서 모델과 다른 점.</strong> 알고리즘 5.1은 순서와 packet을 한 번에 정하지만, LLVM은 순서를 정하는 스케줄러와 packet을 확정하는 packetizer를 나눈다. packetizer의 자동기계에는 정의 5.5의 진행 전이가 없다. 상태는 지금 packet에서 쓴 기능 유닛의 조합이고, packet이 끝나면 <code>clearResources</code>로 처음 상태로 돌아간다. 여러 cycle에 걸친 점유는 스케줄러 쪽의 hazard recognizer가 따로 본다. 그래서 "명령 I와 J가 한 packet에 들어가는가"의 답은 한 파일에 있지 않다(15장).</p>
+      <h3 data-passage="impl-gcc" id="impl-gcc"><span class="sec">5.7.3</span>GCC haifa-sched</h3>
+      <p id="passage-impl-gcc--c43e87ea73dc920c" data-passage="impl-gcc">GCC는 자원 자동기계로 ready 후보를 검사한다. 타깃이 한 cycle 안의 조합 탐색을 켜면, 정해진 범위 안에서 어느 후보 조합을 함께 발행할 수 있는지도 시험한다.</p>
+      <details class="impl"><summary>명세·소스에서 확인할 곳</summary>
+      <p id="passage-impl-gcc--a76789cc31bfab43" data-passage="impl-gcc"><strong>무엇을 구현하나.</strong> <code>haifa-sched.cc</code>의 머리 주석은 이 pass가 데이터 흐름 그래프를 끝에서부터 훑어 우선순위를 매긴 뒤 list scheduling으로 명령을 배치하고, 동점은 "bb 끝까지의 가장 긴 경로", "레지스터 압력 기여가 가장 작은 것" 등의 순서로 푼다고 적는다<cite data-ref="gcc-snapshot" data-loc="gcc/haifa-sched.cc · 머리 주석 L35–69"></cite>. 이 목록은 오래된 설명이고, 실제 비교 함수는 <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/haifa-sched.cc#L2624"><code>rank_for_schedule</code></a>다. 기본 설정에서는 임계 경로 우선순위가 사실상 첫 기준이고, <code>-fsched-pressure</code>를 켜면 압력이 그 앞에 온다<cite data-ref="gcc-snapshot" data-loc="gcc/haifa-sched.cc · rank_for_schedule L2624–2843"></cite>.</p>
+      <p id="passage-impl-gcc--673d72eae491de56" data-passage="impl-gcc"><strong>어디를 읽나.</strong> 자원 검사는 <code>genautomata</code>가 기계 설명에서 만든 자동기계다(2.6.2절). cycle을 넘기는 <code>advance_state</code>는 명령 없이 <code>state_transition(state, NULL)</code>을 불러 진행 전이를 한다<cite data-ref="gcc-snapshot" data-loc="gcc/haifa-sched.cc · advance_state"></cite>. 정의 5.5의 두 전이가 그대로 API로 드러난 것이다. <code>genautomata.cc</code>의 머리 주석은 Makarov의 GCC Summit 2003 발표, Proebsting·Fraser, Bala·Rubin을 참고 문헌으로 들고, 역방향 자동기계는 만들지 않는다고 적는다<cite data-ref="gcc-snapshot" data-loc="gcc/genautomata.cc · 머리 주석 L22–64"></cite>.</p>
+            </details>
+      <p id="passage-impl-gcc--b9be38eeef45b1b4" data-passage="impl-gcc"><strong>교과서 모델과 다른 점.</strong> <a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/haifa-sched.cc#L5928-L5943"><code>max_issue</code></a>는 한 cycle에 발행할 명령을 고를 때 ready 명령의 여러 조합을 자동기계 상태 위에서 시도해, 가장 순위 높은 명령을 포함하면서 가장 많은 명령을 발행하는 조합을 찾는다. target hook <code>first_cycle_multipass_dfa_lookahead</code>가 탐색 폭을 정한다<cite data-ref="gcc-snapshot" data-loc="gcc/haifa-sched.cc · max_issue, choose_ready"></cite>. 알고리즘 5.1은 순서대로 하나씩 넣고 들어가지 않으면 건너뛴다. 그래서 먼저 들어간 연산 하나가 뒤의 두 연산을 각각 막으면, 두 연산이 함께 들어갈 수 있는 경우에도 둘 대신 그 하나를 발행한다. GCC는 이렇게 순서대로 채울 때 놓치는 발행 조합을 한 cycle 안에서만 제한적으로 탐색한다.</p>
+      <h3 data-passage="impl-aie" id="impl-aie"><span class="sec">5.7.4</span>AMD Peano의 AIE 스케줄러</h3>
+      <p id="passage-impl-aie--df9a72f215a6c04b" data-passage="impl-aie">앞 블록에서 발행한 연산이 다음 블록에서 사용할 자원을 아직 붙잡고 있을 수 있다. Peano는 블록 경계에서 알려진 앞뒤 bundle의 예약을 반영해 자원 사용을 검사한다.</p>
+      <details class="impl"><summary>명세·소스에서 확인할 곳</summary>
+      <p id="passage-impl-aie--112b5f33d17421e7" data-passage="impl-aie"><strong>무엇을 구현하나.</strong> <code>AIEPostRASchedStrategy</code>는 <code>PostGenericScheduler</code>를 상속한다. LLVM의 post-RA 기본은 top-down이지만, AIE는 영역마다 방향을 스스로 정한다. 옵션 <code>aie-bottomup-cycles</code>의 기본값이 사실상 무한대여서 영역은 bottom-up으로 스케줄되고, 앞 블록에서 넘어온 고정 bundle이 있을 때만 top-down으로 시작한다<cite data-ref="llvm-aie-snapshot" data-loc="AIEMachineScheduler.cpp · AIEPostRASchedStrategy::initialize, BottomUpCycles"></cite>.</p>
+      <p id="passage-impl-aie--10b533229716492b" data-passage="impl-aie"><strong>어디를 읽나.</strong> 자원 검사는 <code>AIEHazardRecognizer</code>가 하며, 클래스 주석은 이것이 interlock이 없는 in-order VLIW 스케줄 모델을 구현하려는 것이라고 적는다<cite data-ref="llvm-aie-snapshot" data-loc="AIEHazardRecognizer.h · 클래스 주석"></cite>. 내부는 cycle별 scoreboard이며, 2장에서 본 대로 메모리 bank도 검사한다. 스케줄이 끝나면 각 cycle의 명령을 bundle로 묶고, 빈 bundle은 시간표에 계획된 빈 cycle이므로 NOP으로 채운다(<a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEMachineScheduler.cpp#L969-L986"><code>materializeEmptyBundles</code></a>)<cite data-ref="llvm-aie-snapshot" data-loc="AIEMachineScheduler.cpp · materializeEmptyBundles"></cite>.</p>
+            </details>
+      <p id="passage-impl-aie--9509216f5bc9ebb5" data-passage="impl-aie"><strong>교과서 모델과 다른 점.</strong> 알고리즘 5.1은 used를 모두 0으로 두어 블록 하나를 빈 기계에서 시작한다. 노출 파이프라인에서는 앞 블록의 명령이 아직 진행 중일 수 있으므로, AIE는 앞뒤 블록의 bundle을 scoreboard에 다시 재생해 초기 상태를 만든다(블록 간 스케줄링, <code>AIEInterBlockScheduling</code>)<cite data-ref="llvm-aie-snapshot" data-loc="AIEMachineScheduler.cpp · initializeTopScoreBoard L442, initializeBotScoreBoard L277; AIEInterBlockScheduling.h"></cite>. 블록 경계에서 알고리즘 5.1의 used가 0이 아닌 셈이다. 예를 들어 곱셈이 MUL을 3 cycle 점유하는 기계(예제 5.4)에서 앞 블록이 마지막 cycle에 곱셈을 발행하면, 다음 블록은 used(MUL, 0) = used(MUL, 1) = 1에서 시작하므로 cycle 0에 ready인 곱셈도 cycle 2 이후에 놓는다. used를 0으로 두면 그 곱셈을 cycle 0에 놓아 cycle 0과 1의 MUL 사용량이 2가 되고, 용량 1을 넘는다. 이 경계 처리는 13장의 정적 블록과 같은 문제를 코어 안에서 푼 것이다.</p>
+
+      <h2 data-passage="pitfalls" id="pitfalls">흔한 오해와 함정</h2>
+      <ol class="pitfalls">
+        <li id="passage-pitfalls--6d3b54cc55c592ac" data-passage="pitfalls"><span class="claim">오해: 임계 경로 우선순위는 최적이거나 최적에 가깝다.</span> 높이는 자원을 보지 않는다. greedy-trap에서 높이는 n0를 먼저 두어 8을 내고, 최적은 7이다(성질 5.5). slack도 같은 이유로 9까지 나빠진다(예제 5.1).</li>
+        <li id="passage-pitfalls--0937efbd637e0885" data-passage="pitfalls"><span class="claim">오해: 선행을 모두 배치했으면 ready다.</span> 선행의 발행 예정 시각에 edge 지연을 더한 시각까지 기다려야 한다(정의 5.2). 지연 3인 a를 0에, 지연 1인 c를 1에 배치했다면 둘을 읽는 b는 3에 처음 ready다. b를 2에 배치하면 노출 파이프라인에서는 옛 값을 읽을 수 있다.</li>
+        <li id="passage-pitfalls--79f7ec6432c9bf82" data-passage="pitfalls"><span class="claim">오해: 자원 자동기계를 쓰면 스케줄이 좋아진다.</span> 같은 자원 제약을 검사하고 후보 순서도 같다면 스케줄은 같다. 자동기계는 자원 검사를 빠르게 한다(5.4절).</li>
+        <li id="passage-pitfalls--00698c03d6678cc7" data-passage="pitfalls"><span class="claim">오해: 우선순위만 잘 고르면 cycle 단위 top-down list scheduling으로 최적을 얻을 수 있다.</span> 예제 5.7은 MUL을 cycle 0에 비워 두면 8 cycle에 끝난다. 알고리즘 5.1은 그 cycle에 ready인 곱셈을 배치하므로 어떤 우선순위로도 9 cycle보다 줄일 수 없다(성질 5.6).</li>
+      </ol>
+
+      <p id="passage-pitfalls--b4e028ade6f52dcf" data-passage="pitfalls">이 장의 계산을 커널 전체에 적용하는 흐름은 <a href="apA-walkthrough.html">부록 A의 종단간 워크스루</a>에서 이어진다. 분기가 있는 영역으로 넓힐 때의 제약은 <a href="ch08-regions.html">8장</a>에서 다룬다.</p>
+      <h2 data-passage="summary" id="summary">요약</h2>
+      <ul>
+        <li id="passage-summary--5e0a570af5dba6c9" data-passage="summary">basic block 스케줄링은 의존과 자원 제약을 지키면서 완료 시간을 최소로 한다. 단위 시간 작업만 있어도 처리기 수가 입력의 일부이면 판정 문제는 NP-완전이다.</li>
+        <li id="passage-summary--0e5dc76bd8585d5e" data-passage="summary">cycle 단위 list scheduling은 cycle마다 ready 집합, 곧 선행이 배치되고 지연이 지난 연산을 우선순위 순으로 검사해 자원이 허락하면 배치한다. 결과는 항상 합법이다.</li>
+        <li id="passage-summary--3fd342a1ea9e3fb6" data-passage="summary">높이, slack, 후행 수, 레지스터 압력은 서로 다른 기준으로 연산을 고른다. 어느 기준도 모든 입력에서 최적을 보장하지 않는다.</li>
+        <li id="passage-summary--cde4a9de7b31ad6c" data-passage="summary">발행 시각 순으로 연산을 검사할 때 자원 자동기계의 판정은 예약표 검사와 같다. 자동기계는 남은 예약을 상태로 기억한다.</li>
+        <li id="passage-summary--e461575ba094da4c" data-passage="summary">list 스케줄의 완료 시간은 경로 하나의 길이에 그 경로 위에서 자원 때문에 막힌 cycle 수를 더한 것이다. greedy-trap에서 8 = 6 + 2, 최적 7 = 6 + 1이고, n2를 cycle 0에 두지 않는 스케줄은 모두 8 이상이다.</li>
+        <li id="passage-summary--8ead1e311ac1fe80" data-passage="summary">edge 지연이 모두 1 이상이면 cycle 단위 top-down list scheduling은 우선순위와 상관없이 non-delay 스케줄만 만들며, 최적이 모두 delay 스케줄인 입력에서는 최적에 닿지 못한다. bottom-up은 뒤집은 지연이 모두 1 이상이면 시간을 뒤집은 의미의 non-delay 스케줄만 만들어, 같은 한계를 그 방향에서 가진다.</li>
+        <li id="passage-summary--33ddaf310a623344" data-passage="summary">LLVM, GCC, Peano는 모두 list scheduling 계열이며, 방향, 우선순위의 묶음, 자원 검사기, packet 확정 시점에서 갈린다.</li>
+      </ul>
+
+      <h2 data-passage="notes" id="notes">장 노트</h2>
+      <div class="notes">
+        <p id="passage-notes--1db50be1cad9e3e4" data-passage="notes">기본 블록 스케줄링과 우선순위는 Aho·Lam·Sethi·Ullman <em>Compilers</em> 2판의 10.3절을 따른다<cite data-ref="aho2006" data-loc="10.3.1–10.3.3절"></cite>. cycle 단위 배치, 동점 처리, 스케줄링 방향은 Cooper·Torczon <em>Engineering a Compiler</em> 2판 12.2–12.3절에 있다<cite data-ref="cooper2011" data-loc="12.2–12.3절"></cite>.</p>
+        <p id="passage-notes--c6996c14675ddd75" data-passage="notes">Muchnick 17.1절도 기본 블록 스케줄링을 다룬다<cite data-ref="muchnick1997" data-loc="17.1절"></cite>. 코드 생성 뒤 파이프라인 기계의 기본 블록을 재배치하는 초기 연구로는 Gibbons·Muchnick이 있다<cite data-ref="gibbons1986"></cite>.</p>
+        <p id="passage-notes--8343029fccc686d0" data-passage="notes">어려움의 근거는 Ullman과<cite data-ref="ullman1975"></cite> Hennessy·Gross다<cite data-ref="hennessy1983"></cite>. 처리기 2개의 다항 시간 알고리즘은 Coffman·Graham이고<cite data-ref="coffman1972"></cite>, Svensson의 2010년 서론은 당시 처리기 수가 고정된 경우의 미해결 문제와 근사 보장 현황을 정리한다<cite data-ref="svensson2010" data-loc="1절"></cite>. 성질 5.1은 처리기 수가 입력인 일반 문제에 대한 결과다. 동일한 처리기 W개에서 작업이 처리기를 내내 점유하는 모형이면, 어떤 우선순위의 list 스케줄도 최적의 2 − 1/W배를 넘지 않는다는 Graham의 결과가 있다<cite data-ref="graham1966" data-loc="결론 절"></cite>. 성질 5.4의 분해는 그 증명과 같은 생각을 이 책의 기계 모델에 맞춘 것이다(장 끝 연습문제 6).</p>
+        <p id="passage-notes--63a0a06995da265c" data-passage="notes">자동기계는 Müller<cite data-ref="muller1993"></cite>, Proebsting·Fraser<cite data-ref="proebsting1994"></cite>, Bala·Rubin<cite data-ref="bala1995"></cite>을 따랐다. 5–80배와 상태 6175개는 Proebsting·Fraser 논문 첫 쪽의 저자 보고다. GCC 쪽 설계는 Makarov의 GCC Summit 2003 발표에 있으며 <code>genautomata.cc</code>가 이를 인용한다<cite data-ref="gcc-snapshot" data-loc="gcc/genautomata.cc · L22–39"></cite>. 5.7절의 줄 번호는 고정 snapshot 기준이다.</p>
+        <p id="passage-notes--90a972813cf198e0" data-passage="notes">더 읽을 곳. 이전 판 <a href="04-list-scheduling.html">4장</a>에는 같은 예제의 다른 설명이 있다.</p>
+        <details class="impl"><summary data-passage="notes" id="source-lines">소스 위치: 본문에서 인용한 함수와 줄 번호</summary>
+          <p id="passage-notes--dee02451b6e50254" data-passage="notes">본문은 함수 이름으로만 가리키고, 줄 번호는 여기에 모았다. 모두 장 노트에 적은 고정 snapshot 기준이며, 링크가 있는 항목은 해당 줄로 바로 간다.</p>
+          <div class="tbl-wrap"><table>
+            <thead><tr><th>절</th><th>대상</th><th>파일 · 줄</th></tr></thead>
+            <tbody>
+            <tr><td data-passage="notes">5.7.1</td><td id="passage-notes--cf64bb41b152a729" data-passage="notes"><code>GenericScheduler::initPolicy</code>의 방향 주석</td><td id="passage-notes--342b475a16b14406" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachineScheduler.cpp#L4002-L4004">MachineScheduler.cpp L4002–4004</a></td></tr>
+            <tr><td data-passage="notes">5.7.1</td><td id="passage-notes--d949cc2665f55fb4" data-passage="notes"><code>PostGenericScheduler::initPolicy</code>의 방향 주석</td><td id="passage-notes--904fa5aefc4caa08" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachineScheduler.cpp#L4693-L4696">MachineScheduler.cpp L4693–4696</a></td></tr>
+            <tr><td data-passage="notes">5.7.1</td><td id="passage-notes--fce97c7904a27e6b" data-passage="notes"><code>pickNodeBidirectional</code></td><td id="passage-notes--0397645b11119d65" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachineScheduler.cpp#L4395">MachineScheduler.cpp L4395</a></td></tr>
+            <tr><td data-passage="notes">5.7.1</td><td id="passage-notes--1e2114d6c9dcd785" data-passage="notes"><code>SchedBoundary::releaseNode</code>의 준비 cycle 검사</td><td id="passage-notes--2ea9d057edf5e00d" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachineScheduler.cpp#L3130-L3131">MachineScheduler.cpp L3130–3131</a></td></tr>
+            <tr><td data-passage="notes">5.7.1</td><td id="passage-notes--9d19f176ff2e4c07" data-passage="notes"><code>checkHazard</code></td><td id="passage-notes--1c9476ddc605eb64" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachineScheduler.cpp#L3011">MachineScheduler.cpp L3011</a></td></tr>
+            <tr><td data-passage="notes">5.7.1</td><td id="passage-notes--56e2e01bd0f51c9f" data-passage="notes"><code>checkHazard</code>의 micro-op 수와 issue width 비교</td><td id="passage-notes--ac6bc2732e7170bc" data-passage="notes">MachineScheduler.cpp L3020</td></tr>
+            <tr><td data-passage="notes">5.7.1</td><td id="passage-notes--c9bd826a79808ee1" data-passage="notes"><code>bumpCycle</code></td><td id="passage-notes--9239c52574576277" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachineScheduler.cpp#L3160">MachineScheduler.cpp L3160</a></td></tr>
+            <tr><td data-passage="notes">5.7.1</td><td id="passage-notes--9f7bd9d3ffe1d069" data-passage="notes"><code>ScheduleHazardRecognizer::HazardType</code></td><td id="passage-notes--012f98f52ac1584a" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/CodeGen/ScheduleHazardRecognizer.h#L39-L43">ScheduleHazardRecognizer.h L39–43</a></td></tr>
+            <tr><td data-passage="notes">5.7.1</td><td id="passage-notes--87538c05389c51be" data-passage="notes"><code>GenericScheduler::tryCandidate</code></td><td id="passage-notes--a07a5f6a813b3ac0" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/MachineScheduler.cpp#L4258">MachineScheduler.cpp L4258</a></td></tr>
+            <tr><td data-passage="notes">5.7.2</td><td id="passage-notes--a33d2047b85337da" data-passage="notes"><code>ConvergingVLIWScheduler</code>의 Top·Bot 경계</td><td id="passage-notes--d3b6e92910161217" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/CodeGen/VLIWMachineScheduler.h#L219-L221">VLIWMachineScheduler.h L219–221</a></td></tr>
+            <tr><td data-passage="notes">5.7.2</td><td id="passage-notes--42d9a420bdd93ac0" data-passage="notes"><code>SchedulingCost</code></td><td id="passage-notes--7118d2e4c3f8f41f" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/VLIWMachineScheduler.cpp#L590-L757">VLIWMachineScheduler.cpp L590–757</a></td></tr>
+            <tr><td data-passage="notes">5.7.2</td><td id="passage-notes--872b87702991f038" data-passage="notes"><code>VLIWResourceModel::isResourceAvailable</code></td><td id="passage-notes--011760a2437f457c" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/CodeGen/VLIWMachineScheduler.cpp#L103-L142">VLIWMachineScheduler.cpp L103–142</a></td></tr>
+            <tr><td data-passage="notes">5.7.2</td><td id="passage-notes--eaf81cf8f8ff2adf" data-passage="notes"><code>DFAPacketizer.h</code> 머리 주석</td><td id="passage-notes--a3508e6492eeece7" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/include/llvm/CodeGen/DFAPacketizer.h#L8-L21">DFAPacketizer.h L8–21</a></td></tr>
+            <tr><td data-passage="notes">5.7.2</td><td id="passage-notes--607990f589d16de2" data-passage="notes">itinerary 단계에서 비결정 자동기계를 만드는 부분</td><td id="passage-notes--ca17d4d94af94d6c" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/utils/TableGen/DFAPacketizerEmitter.cpp#L179-L189">DFAPacketizerEmitter.cpp L179–189, L290–351</a></td></tr>
+            <tr><td data-passage="notes">5.7.2</td><td id="passage-notes--8105fe80701c0ea1" data-passage="notes"><code>isLegalToPacketizeTogether</code></td><td id="passage-notes--477658bf5d043fed" data-passage="notes"><a href="https://github.com/llvm/llvm-project/blob/2d75ce3c5ba88efcebe2638628dc128117762c43/llvm/lib/Target/Hexagon/HexagonVLIWPacketizer.cpp#L1314">HexagonVLIWPacketizer.cpp L1314</a></td></tr>
+            <tr><td data-passage="notes">5.7.2</td><td id="passage-notes--3a72bd1a99ee1044" data-passage="notes"><code>canPromoteToDotNew</code></td><td id="passage-notes--73b111b5ba3375bd" data-passage="notes">HexagonVLIWPacketizer.cpp L837</td></tr>
+            <tr><td data-passage="notes">5.7.3</td><td id="passage-notes--f90bf188a784461e" data-passage="notes"><code>haifa-sched.cc</code> 머리 주석</td><td id="passage-notes--fc20c9579f8d928d" data-passage="notes"><a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/haifa-sched.cc#L35-L69">haifa-sched.cc L35–69</a></td></tr>
+            <tr><td data-passage="notes">5.7.3</td><td id="passage-notes--14ee5ab5be6bb731" data-passage="notes"><code>rank_for_schedule</code></td><td id="passage-notes--e62724ff912baafd" data-passage="notes"><a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/haifa-sched.cc#L2624">haifa-sched.cc L2624</a></td></tr>
+            <tr><td data-passage="notes">5.7.3</td><td id="passage-notes--ed724d39b3ab24a1" data-passage="notes"><code>advance_state</code></td><td id="passage-notes--590833680d8b390f" data-passage="notes"><a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/haifa-sched.cc#L3162-L3171">haifa-sched.cc L3162–3171</a></td></tr>
+            <tr><td data-passage="notes">5.7.3</td><td id="passage-notes--44bfb9b6ed45f9f5" data-passage="notes"><code>genautomata.cc</code> 머리 주석</td><td id="passage-notes--8d6b61a2f9e6e143" data-passage="notes"><a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/genautomata.cc#L22-L64">genautomata.cc L22–64</a></td></tr>
+            <tr><td data-passage="notes">5.7.3</td><td id="passage-notes--25c177147591b982" data-passage="notes"><code>max_issue</code></td><td id="passage-notes--a58f9fa550cb8a51" data-passage="notes"><a href="https://github.com/gcc-mirror/gcc/blob/a2a11abfad353f3e39c3a46abf278ad6258e5547/gcc/haifa-sched.cc#L5928-L5943">haifa-sched.cc L5928–5943</a></td></tr>
+            <tr><td data-passage="notes">5.7.4</td><td id="passage-notes--b37a14b84fc69ccb" data-passage="notes"><code>AIEPostRASchedStrategy</code> 선언</td><td id="passage-notes--f09ef617f9e14546" data-passage="notes"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEMachineScheduler.h#L36-L39">AIEMachineScheduler.h L36–39</a></td></tr>
+            <tr><td data-passage="notes">5.7.4</td><td id="passage-notes--c501ac7f65d6383d" data-passage="notes">영역별 스케줄 방향 선택</td><td id="passage-notes--54374c5bb26cd362" data-passage="notes"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEMachineScheduler.cpp#L613-L620">AIEMachineScheduler.cpp L613–620</a></td></tr>
+            <tr><td data-passage="notes">5.7.4</td><td id="passage-notes--4663b12df1f9a618" data-passage="notes"><code>AIEHazardRecognizer</code> 클래스 주석</td><td id="passage-notes--ed07606de01975dd" data-passage="notes"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEHazardRecognizer.h#L161-L164">AIEHazardRecognizer.h L161–164</a></td></tr>
+            <tr><td data-passage="notes">5.7.4</td><td id="passage-notes--3007d648a5bd8e53" data-passage="notes"><code>materializeEmptyBundles</code></td><td id="passage-notes--f6dfe17e1c5c2086" data-passage="notes"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEMachineScheduler.cpp#L969-L986">AIEMachineScheduler.cpp L969–986</a></td></tr>
+            </tbody>
+          </table></div>
+        </details>
+      </div>
+
+      <h2 data-passage="references" id="references">참고문헌</h2>
+      <div class="bibliography"></div>
+
+      <h2 data-passage="exercises" id="exercises">연습문제</h2>
+      <ol class="chapter-exercises">
+        <li id="passage-exercises--730eec5e89d4de84" data-passage="exercises"><span class="stars">★</span>greedy-trap에서 ADD의 용량만 2로 늘리면 list scheduling은 몇 cycle을 내는가? MUL의 용량만 2로 늘리면? 성질 5.5(나)로 설명하라.
+          <details><summary>답</summary><p id="passage-exercises--4308fc92cc07a431" data-passage="exercises">ADD 2: n0와 n2가 cycle 0에 함께 들어가 list도 7이다. MUL 2: list는 여전히 8, 최적은 7이다. n2가 cycle 1에 가면 곱셈 셋이 MUL 둘을 나눠 써도 store 셋이 ST 하나에 줄을 서므로, 같은 꼴의 사슬 n2 → 곱셈 → store 셋이 8을 강제한다.</p></details></li>
+        <li id="passage-exercises--9385dbb2b9d7eae1" data-passage="exercises"><span class="stars">★</span>예제 5.2의 프로그램에서 slack 키는 몇 cycle을 내는가? 경로 하한과 비교하라.
+          <details><summary>답</summary><p id="passage-exercises--026ed4d8d0625210" data-passage="exercises">8이다. c0, c1, c2, c3, m, st의 slack이 0이고 k, k1, k2는 6이므로 사슬이 먼저 놓이고 k는 cycle 4에 들어간다. 경로 하한 8과 같으므로 최적이다.</p></details></li>
+        <li id="passage-exercises--d8f002956f5bb4bb" data-passage="exercises"><span class="stars">★★</span>greedy-trap을 bottom-up으로 스케줄한다. 우선순위는 가장 이른 시각 e(v)가 큰 것 먼저이고, 동점은 rank 순으로 푼다. 완료 시간은 얼마인가? 동점을 rank의 역순으로 풀면 어떤가?</li>
+        <li id="passage-exercises--0adff0dc1e117615" data-passage="exercises"><span class="stars">★★</span>폭이 2이고 두 slot이 모두 덧셈을, 하나만 곱셈을 실을 수 있는 명령어에서, 한 cycle 안의 발행 순서가 packet의 합법성을 바꾸지 않음을 보여라. 결정화한 자동기계의 상태를 모두 적어라.</li>
+        <li id="passage-exercises--6b4d7b55a105dfef" data-passage="exercises"><span class="stars">★★</span>성질 5.4의 경로 P는 스케줄마다 다르다. greedy-trap의 list 스케줄에서 s0이나 s2를 v<sub>k</sub>로 잡을 수 없는 이유는 무엇인가? 모든 list 스케줄에 대해 T(σ) ≤ max h + (막힌 cycle 수의 상한)을 세우려면 무엇을 세어야 하는가?
+          <details><summary>답</summary><p id="passage-exercises--453ab0a1b5f51724" data-passage="exercises">v<sub>k</sub>는 σ(v) + ε(v) = T(σ)인 연산이어야 한다. s0은 6, s2는 7에 끝나므로 해당하지 않는다. 상한을 세우려면 경로 위의 막힌 cycle이 서로 다른 cycle이라는 점(구간 [r(v<sub>i</sub>), σ(v<sub>i</sub>))이 겹치지 않음)과, 예약이 모두 offset 0이고 사용량이 모두 1인 기계에서는 막힌 cycle마다 어떤 자원이 가득 차 있다는 점을 쓴다. 그러면 막힌 cycle 수는 Σ<sub>r</sub> ⌊D(r) / c(r)⌋ 이하다.</p></details></li>
+        <li id="passage-exercises--decb4d3385fad91c" data-passage="exercises"><span class="stars">★★★</span>동일한 유닛 W개가 있고 연산 v가 유닛 하나를 p(v) cycle 내내 점유하며 edge 지연이 앞 연산의 p와 같은 모형에서, 알고리즘 5.1의 결과가 T ≤ (2 − 1/W)·T<sub>opt</sub>를 만족함을 성질 5.4의 분해로 증명하라. (힌트: 막힌 cycle에서는 W개의 유닛이 모두 바쁘다.)</li>
+        <li id="passage-exercises--98942d98700b6773" data-passage="exercises"><span class="stars">★★★</span>bottom-up 스케줄러가 쓸 역방향 자원 자동기계를 정의 5.5처럼 정의하고, 성질 5.3에 대응하는 성질을 적어 증명하라. 이미 스케줄된 두 연산 사이에 연산 하나를 끼워 넣을 때 두 자동기계로 충분한지 논하라.</li>
+      </ol>
+
+      <h2 data-passage="solutions" id="solutions">연습 문제 풀이</h2>
+      <div class="solutions">
+        <h3>연습 문제 5.1</h3>
+        <p id="passage-solutions--6b045c2383d091ba" data-passage="solutions">완료 시간은 |V| cycle이다. 유닛이 하나이므로 이보다 빠를 수 없다. cycle t 뒤에 미배치 연산이 남았다면 그중 선행이 모두 배치된 v가 있다. 선행의 지연은 모두 1이므로 v는 t + 1에 ready다. 알고리즘은 빈 cycle 없이 연산을 하나씩 배치한다.</p>
+        <h3>연습 문제 5.2</h3>
+        <p id="passage-solutions--c2c6d842d3b95f4e" data-passage="solutions">b의 준비 시각은 max(0 + 3, 1 + 1) = 3이다. "선행이 모두 배치되었다"만 보는 구현은 c가 배치된 다음 cycle인 2에 b를 ready로 잡는다. 그 구현이 맞으려면 지연 검사를 다른 곳에서 다시 해야 한다.</p>
+        <h3>연습 문제 5.3</h3>
+        <p id="passage-solutions--6f1b40bfdcc395ed" data-passage="solutions">cycle 0에서 갈린다. ready 집합은 {n0, n2}이고, (−직접 후행 수, −h)는 직접 후행이 3인 n2를 2인 n0보다 앞세운다. (−h, −직접 후행 수)는 높이 6인 n0를 먼저 보고, 높이가 다르므로 직접 후행 수는 비교하지 않는다. 성질 5.5(나)에 따라 n2가 cycle 0을 놓치는 순간 8 이상이 확정된다.</p>
+        <h3>연습 문제 5.4</h3>
+        <p id="passage-solutions--e6f1551e0051e9b9" data-passage="solutions">네 개다. 상태에는 WB가 예약된 양의 offset만 남긴다. 덧셈은 offset 1, load는 2, 곱셈은 3을 더한다. 기준 cycle을 하나 진행하면 각 offset이 1씩 줄고, 연습 문제의 조건대로 0이 된 예약은 상태에서 제외한다. cycle이 시작될 때 남는 offset은 2 이하이므로 상태는 {1, 2}의 부분집합이다. ∅(아무것도 발행하지 않음), {1}(load 뒤), {2}(곱셈 뒤), {1, 2}(load와 곱셈 뒤)가 모두 도달할 수 있다.</p>
+        <h3>연습 문제 5.5</h3>
+        <p id="passage-solutions--5171c75e4c56dd45" data-passage="solutions">둘 다 7이다. list는 n0 0, n2 1, n1·n3 2, n4 3, n5 4, s0 5, s1 6을 두고 max(4 + 3, 6 + 1) = 7에 끝난다. (가)의 논증은 n0 → n1 → n4 → s1 경로와 ADD 충돌만 쓰므로 그대로 성립해 7 이상이다. (나)는 성립하지 않는다. 마지막 곱셈이 결과를 아무도 읽지 않는 n5이면 그 뒤에 store가 붙지 않아 σ(n2) + 3 + 3 = σ(n2) + 6까지만 강제된다.</p>
+        <h3>연습 문제 5.6</h3>
+        <p id="passage-solutions--88bc1bf16b160b22" data-passage="solutions">non-delay 스케줄은 여전히 b를 0에 두어야 하므로 a ≥ 3이고, a1, a2, store가 6, 7, 8에 발행되어 9 이상이다. 최적은 a를 1에, b를 4에 둘 때 store가 6에 발행되어 7에 끝나고 b의 extent도 4 + 3 = 7에 끝나므로 7이다. 경로 하한도 1 + 3 + 1 + 1 + 1 = 7이다. 미루는 것의 이득이 1에서 2로 커진다.</p>
+      </div>
+      <details data-passage="solutions" class="formal-notes" id="formal-notes">
+        <summary>선택 읽기 · 형식 증명 자료</summary>
+        <p id="passage-solutions--3331e97ded7bc827" data-passage="solutions">본문의 정의와 계산을 증명 보조기 Lean 4로 확인하는 자료다. VLIW를 공부하는 데 이 자료나 Lean 지식은 필요하지 않다. 형식화된 명세와 증명까지 확인하려는 독자를 위해 원본의 파일과 정리 이름을 모았다.</p>
+        <div class="aside"><span class="head">스케줄링 문제</span>
+        <p id="passage-solutions--5f43e6c2ffc58156" data-passage="solutions">이 절은 Lean 저장소 <code>vliw-lean</code>의 <code>Vliw/Ch05/Problem.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--4b76e7d3c9d5814a" data-passage="solutions">정의 5.1의 결정 문제는 <code>DepGraph.Feasible</code>이고, <code>minMakespan_iff_feasible</code>이 최적화 꼴과 결정 꼴이 같은 문제임을 보인다.</li>
+          <li id="passage-solutions--f16da1904baa74cd" data-passage="solutions">성질 5.1에서 Lean이 증명하는 것은 환원이 답을 보존한다는 부분이다(<code>uet_reduction</code>). NP-완전성 자체는 형식화하지 않고 인용으로 둔다.</li>
+          <li id="passage-solutions--c74a68ef52a4cdb5" data-passage="solutions">연습 문제 5.1은 일반 정리 <code>uet_listSchedule_optimal</code>이다(<code>ListSched.lean</code>).</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">알고리즘 5.1</span>
+        <p id="passage-solutions--28b33df186ea2482" data-passage="solutions">이 절은 <code>Vliw/Ch05/ListSched.lean</code>에 있다. 알고리즘 5.1은 실제로 실행되는 함수 <code>listSchedule</code>이다.</p>
+        <ul>
+          <li id="passage-solutions--ab565c8e1b6ad074" data-passage="solutions">정의 5.2는 명제 <code>IsReady</code>와 판정 함수 <code>readyB</code>, 준비 시각은 <code>readyTime</code>이다.</li>
+          <li id="passage-solutions--933a4bcc023e774b" data-passage="solutions">성질 5.2는 <code>listSchedule_legal</code>이다. 증명에 필요한 가정은 연산에 중복이 없고, edge의 양 끝이 연산이며, 우선순위 목록이 모든 연산을 담는다는 것이다. edge 지연이 1 이상이라는 가정은 쓰지 않는다. 0 이하의 지연은 1로 취급한 것과 같은 결과가 나온다(<code>stateAt_clamp</code>).</li>
+          <li id="passage-solutions--6346896dd456a0f3" data-passage="solutions">종료는 <code>stateAt_allPlaced</code>가 보인다. 같은 세는 논증에서 완료 시간의 상한 <code>listSchedule_makespan_le</code>도 나온다.</li>
+          <li id="passage-solutions--89fd91de74b683c7" data-passage="solutions">T′ ≤ T(σ)는 <code>listCycles_le_makespan</code>, 직렬 스케줄의 합법성은 <code>serialFrom_legal</code>이다.</li>
+          <li id="passage-solutions--4ac1f46c49cd6c9a" data-passage="solutions">그림 5.1의 cycle별 ready list와 배치, 표 5.1과 표 5.2의 숫자는 <code>Vliw/Ch05/Examples.lean</code>에서 컴파일러가 다시 계산한다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">우선순위와 slack</span>
+        <p id="passage-solutions--24e8e18f45c0103b" data-passage="solutions">이 절은 <code>Vliw/Ch05/Priority.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--38a0218f77245957" data-passage="solutions">정의 5.3의 우선순위는 모든 연산을 담는 목록 <code>IsPriority</code>이고, 키와 rank로 목록을 만드는 함수가 <code>prioByKey</code>다. 키는 <code>heightKey</code>, <code>slackKey</code>, <code>succKey</code>, <code>descKey</code> 넷이다.</li>
+          <li id="passage-solutions--636305103b90e97d" data-passage="solutions">rank는 <code>kahnOrder</code>가 내는 위상 순서의 번호다. 예제 5.2에서 후손 수 키의 결과 9는 이 순서를 rank로 쓸 때 나온다.</li>
+          <li id="passage-solutions--b5a7ae17ec12e2ae" data-passage="solutions">정의 5.4는 <code>slack</code>이다. <code>slack_nonneg</code>는 slack이 음수가 아님을, <code>latest_issue</code>는 완료 시간이 H 이하이면 v가 H − h(v)보다 늦게 발행될 수 없음을, <code>slack_eq_zero_iff</code>는 slack이 0인 것과 임계 경로 위에 있는 것이 같음을 보인다.</li>
+          <li id="passage-solutions--dacbea7a338fbe4a" data-passage="solutions">표 5.3의 네 키와 결과 8, 9, 7, 7, 예제 5.1과 5.2의 숫자는 <code>Examples.lean</code>에 있다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">자원 자동기계</span>
+        <p id="passage-solutions--7ca1480f94a707a8" data-passage="solutions">이 절은 <code>Vliw/Ch05/Automaton.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--514146db88012c8d" data-passage="solutions">정의 5.5는 상태 <code>RState</code>와 도달 가능성 <code>Reachable</code>이다. <code>reachable_bounded</code>는 도달 가능한 상태의 칸이 용량을 넘지 않음을 보이고, 상태가 유한하다는 말이 여기서 나온다.</li>
+          <li id="passage-solutions--6a8da6545ca3a647" data-passage="solutions">성질 5.3은 <code>autoRun_isSome_iff</code>와 <code>autoCheck_iff</code>다. 자동기계가 스케줄을 받아들이는 것은 조건 (R)과 같다.</li>
+          <li id="passage-solutions--189f839252b30504" data-passage="solutions"><code>listScheduleAuto_eq</code>는 알고리즘 5.1의 검사기를 자동기계로 바꾸어도 결과 스케줄이 같음을 증명한다. 본문 5.4절의 "같은 우선순위로 같은 자원 제약을 검사한다면, 검사 방법을 바꿔도 배치 결과는 같다"가 이 정리다.</li>
+          <li id="passage-solutions--126a37cb440328a7" data-passage="solutions">예제 5.5의 부분집합 구성은 <code>mem_dfaRun</code>이 정확성을 보인다.</li>
+          <li id="passage-solutions--bf6cb4db0048f5ff" data-passage="solutions">표 5.4, 예제 5.4의 상태 4개, 연습 문제 5.4에서 WB 예약만 남겨 센 상태 4개는 <code>Examples.lean</code>에 있다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">완료 시간 분석</span>
+        <p id="passage-solutions--96cb7a7f9c47312e" data-passage="solutions">이 절은 <code>Vliw/Ch05/Decompose.lean</code>과 <code>Vliw/Ch05/GreedyTrap.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--8e190779f32ed4d9" data-passage="solutions">성질 5.4의 분해 T = len(P) + Σb는 <code>makespan_decomposition</code>이다. list 스케줄만이 아니라 모든 합법 스케줄에서 성립한다. 둘째 주장은 <code>listSchedule_blocked_of_readyTime</code>이다.</li>
+          <li id="passage-solutions--87f121799b419485" data-passage="solutions">성질 5.5의 (가)와 (나)는 <code>gt_makespan_ge_seven</code>과 <code>gt_makespan_ge_n2</code>다. 결론인 최적 7은 <code>gt_minMakespan</code>, "n2를 cycle 0에 두지 않으면 8 이상"은 <code>gt_late_n2</code>다. 4장 예제 4.7이 남긴 "실제 최적은 7"이 여기서 증명된다.</li>
+          <li id="passage-solutions--95c5495137767736" data-passage="solutions">예제 5.6의 r(v)와 b 값, 연습 문제 5.5는 <code>Examples.lean</code>에 있다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">non-delay와 방향</span>
+        <p id="passage-solutions--50905720e932ff99" data-passage="solutions">이 절은 <code>Vliw/Ch05/NonDelay.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--0d996ac8b40255a8" data-passage="solutions">정의 5.6은 <code>NonDelay</code>이고, 판정 함수가 정의와 같음을 <code>nonDelayCheck_iff</code>가 보인다.</li>
+          <li id="passage-solutions--df23551505b71dd1" data-passage="solutions">성질 5.6은 <code>listSchedule_nonDelay</code>와 <code>listSchedule_not_optimal</code>이다. 둘 다 edge 지연이 1 이상이라는 이 장의 가정을 쓴다.</li>
+          <li id="passage-solutions--a75f5f2258aa5bd6" data-passage="solutions">bottom-up은 시간을 뒤집은 그래프와 기계에 알고리즘 5.1을 적용한 <code>bottomUp</code>이고, <code>bottomUp_legal</code>이 합법성을 보인다. 뒤집은 edge의 지연은 ℓ + ε(v) − ε(u)가 된다.</li>
+          <li id="passage-solutions--6db4b93d63548ae8" data-passage="solutions">예제 5.7은 모든 스케줄에 대해 증명한다. non-delay 스케줄은 모두 9 이상이고(<code>delay_nonDelay_ge_nine</code>) 최적은 8이다(<code>delay_minMakespan</code>). 표 5.6의 스케줄은 <code>Examples.lean</code>에서 확인한다.</li>
+        </ul>
+      </div>
+      </details>
+    
+    <section class="reader-tools" id="reader-tools" aria-label="함께 읽기" data-repo="https://github.com/Maokami/vliw-compiler-book-public">
+      <h2>함께 읽기</h2>
+      <p>문장을 선택하거나 문단을 지정해 링크와 인용문을 복사할 수 있습니다.</p>
+      <button type="button" id="choose-passage" aria-pressed="false" hidden>문단 고르기</button>
+      <a href="https://github.com/Maokami/vliw-compiler-book-public/discussions">질문·토론</a>
+      <a href="https://github.com/Maokami/vliw-compiler-book-public/issues">수정 제안과 처리 상태</a>
+      <a href="reader-guide.html">이용 안내</a>
+      <small>원고 리비전 <code title="76933671f1b8ea76f4538c73a38dd5d4045189b3">7693367</code></small>
+    </section>
+    </article>
+  </main>
+</div>
+<script src="assets/refs.js"></script>
+<script src="assets/cite-index.js"></script>
+<script src="assets/course.js"></script>
+<script src="assets/engine-core.js"></script>
+<script src="assets/engine-accel.js"></script>
+<script src="assets/w-core.js"></script>
+<script src="assets/w-accel.js"></script>
+</body>
+</html>

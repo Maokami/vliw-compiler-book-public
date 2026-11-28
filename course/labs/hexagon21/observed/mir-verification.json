@@ -1,0 +1,17 @@
+{
+  "llvm_version": "Homebrew LLVM version 21.1.8",
+  "target": "hexagonv60",
+  "options": [
+    "-mtriple=hexagon",
+    "-mcpu=hexagonv60",
+    "-run-pass=none",
+    "-verify-machineinstrs"
+  ],
+  "evidence": "MachineVerifier only; deliberately invalid fixture; no target execution",
+  "input_sha256": "15ef0987130ee6265bbde35ae0770610955ddc78f099d26f584d5adbcc60aa4d",
+  "broken_sha256": "c3c863070268464a6e91be7df6adbda406bb27867443e12749079b3e5b7b19f0",
+  "removed_instruction": "%14:intregs = M2_maci %13, killed %12, %8",
+  "normal_returncode": 0,
+  "broken_rejected": true,
+  "expected_diagnostic": "Reading virtual register without a def"
+}

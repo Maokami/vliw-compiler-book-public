@@ -1,0 +1,630 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>14장. 검증과 최적성 · VLIW 컴파일러</title>
+<link rel="stylesheet" href="assets/course.css">
+<link rel="stylesheet" href="assets/w-core.css">
+<link rel="stylesheet" href="assets/w-accel.css">
+<meta name="book-source-commit" content="76933671f1b8ea76f4538c73a38dd5d4045189b3"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
+<body>
+<div class="layout">
+  <aside class="sidebar" aria-label="목차"></aside>
+  <button class="menu-btn" type="button" aria-label="목차 열기">☰ 목차</button>
+  <main>
+    <article class="content book">
+      <div class="chapter-no">제5부 · 신뢰와 현재</div>
+      <h1 data-passage="chapter-start" id="chapter-start">14장. 검증과 최적성</h1>
+
+      <p id="passage-chapter-start--94a807d1d8a3e5f9" data-passage="chapter-start">5장의 greedy-trap은 8 cycle에 합법적으로 실행된다. 그보다 짧은 7 cycle 시간표를 찾았으므로 8은 최적이 아니다. 한편 두 load가 같은 버퍼를 차례로 채우면 작업 구간이 겹치지 않아도 첫 타일의 값을 잃을 수 있다(<a href="#gap">14.6절</a>).</p>
+      <p id="passage-chapter-start--b60f099a0c24c06f" data-passage="chapter-start"><strong>합법성</strong>은 시간표가 주어진 의존·자원 제약을 지킨다는 뜻이다. <strong>의미 보존</strong>은 바뀐 코드가 원래 프로그램이 허용하는 동작을 한다는 뜻이다. <strong>최적성</strong>은 정해진 모델과 목적함수에서 더 좋은 합법해가 없다는 뜻이다. 세 주장의 근거를 차례로 살펴본다.</p>
+
+      <div class="crux"><span class="label">핵심 질문</span>
+        <p id="passage-chapter-start--8bddeffdca223fa3" data-passage="chapter-start">스케줄이 맞다는 주장과 좋다는 주장은 각각 무엇으로 뒷받침되며, 그 근거는 어디까지를 보장하는가?</p>
+      </div>
+
+
+      <h2 data-passage="separate" id="separate"><span class="sec">14.1</span>검사기를 스케줄러와 나누는 이유</h2>
+      <p id="passage-separate--68a0667fc5963632" data-passage="separate">cycle 2에 발행한 곱셈은 2 + 3 = 5에, cycle 4에 발행한 덧셈은 4 + 1 = 5에 기록한다. 쓰기 포트는 하나라 두 연산이 충돌한다. 스케줄러가 자원 장부에 이 쓰기 포트 사용을 적지 않았다면 이 시간표를 내놓을 수 있고, 같은 장부를 다시 읽는 검사도 이를 통과시킬 수 있다. 검사기는 발행 시각부터 모든 예약을 다시 계산해야 이 충돌을 찾을 수 있다.</p>
+      <div id="passage-separate--addf6040046b7503" data-passage="separate" class="def"><span class="head">정의 14.1 (독립 검사기, independent checker)</span>
+        <p id="passage-separate--cbe04f49e55dd5bb" data-passage="separate">연산 집합 V, 의존 E, 기계 모델, 그리고 제안된 스케줄 σ만 입력으로 받아 정의 2.8의 조건 (D)와 (R)을 판정하도록 만든 함수를 독립 검사기라고 한다. 여기서 독립이라는 말은 스케줄러의 자원 장부를 재사용하지 않고 제안된 시간표에서 사용량을 다시 계산한다는 뜻이다.</p>
+      </div>
+      <p id="passage-separate--f189c2a50bb63214" data-passage="separate">알고리즘 14.1은 스케줄러의 장부를 읽지 않고 모든 절대 자원 점유를 다시 구성하는 독립 검사기다.</p>
+      <div id="passage-separate--1c3a62a3f69d9ab4" data-passage="separate" class="algo"><span class="head">알고리즘 14.1 (스케줄 검사)</span>
+<pre id="passage-separate--09f1255274b0df16" data-passage="separate">입력: V, E, 기계 모델, σ
+σ의 항목이 V와 정확히 대응하며 모든 발행 cycle이 음이 아닌 정수인지 확인
+for (u, v) ∈ E:                              # 조건 (D)
+    if σ(v) &lt; σ(u) + ℓ(u, v): 거부 "dependence u->v"
+occ ← 빈 사전
+for v ∈ V, (r, k, q) ∈ reservations(v):      # 예약표를 처음부터 다시 쌓는다
+    occ[r, σ(v) + k] += q
+for (r, t), n ∈ occ:                          # 조건 (R)
+    if n &gt; c(r): 거부 "resource r at cycle t"</pre>
+        <p id="passage-separate--073dbe13f6176394" data-passage="separate">예약표의 항목 수를 P = Σ<sub>v</sub> |ρ<sub>v</sub>|라 하자. 해시 사전의 삽입과 조회를 평균 상수 시간으로 보면 검사 시간은 O(|V| + |E| + P)다.</p>
+      </div>
+      <div id="passage-separate--c1061c17b64d43a6" data-passage="separate" class="example"><span class="head">예제 14.1 (발행 cycle만 보는 검사가 놓치는 충돌)</span>
+        <p id="passage-separate--2cfb8ae2047e1825" data-passage="separate">2장 그림 2.2의 기계에서 곱셈은 지연 3에 쓰기 포트 WB를 offset 3에서, 덧셈은 지연 1에 offset 1에서 쓰고, WB는 하나다. σ(M) = 2, σ(A) = 4로 두면 두 연산은 다른 유닛을 쓰고 발행 cycle도 다르다. "같은 cycle에 같은 유닛을 쓰는가"만 보는 검사는 통과시킨다. 14.1절 첫 문단의 버그, 곧 offset 3과 1의 WB 사용을 빠뜨린 장부를 읽는 검사가 이렇게 답한다. 알고리즘 14.1은 예약표를 펼친다. M의 WB 사용은 2 + 3 = 5, A의 WB 사용은 4 + 1 = 5이므로 cycle 5의 수요 2가 용량 1을 넘어 거부된다.</p>
+      </div>
+      <p id="passage-separate--30517030ef42a16b" data-passage="separate">검사기를 두는 목적은 다음 성질로 적을 수 있다.</p>
+      <div id="passage-separate--4f0035e4570d92e3" data-passage="separate" class="prop"><span class="head">성질 14.1 (검사기를 거친 출력)</span>
+        <p id="passage-separate--a5d2ece5097b5bb3" data-passage="separate">컴파일러가 스케줄러의 결과를 검사기에 넣어 받아들여질 때만 내보내고, 거부되면 검사기를 통과한 다른 스케줄을 내보내거나 컴파일을 실패로 처리한다고 하자. 검사기가 건전하면(sound, 받아들인 스케줄은 모두 (D)와 (R)을 만족하면), 스케줄러에 어떤 버그가 있어도 컴파일러가 내보내는 스케줄은 합법이다.</p>
+        <p id="passage-separate--1a53e66fcc463fea" data-passage="separate" class="proof">내보내는 스케줄은 어느 경우든 검사기가 받아들인 것이고, 검사기가 받아들인 스케줄은 건전성에 의해 합법이다.</p>
+      </div>
+      <p id="passage-separate--c8277f823295588f" data-passage="separate">성질 14.1의 결론은 주어진 그래프와 기계 모델에 대한 합법성이다. 스케줄러와 검사기가 예약표를 펼치는 코드를 공유하면 같은 구현 오류를 놓칠 수 있다. 작은 입력에서는 예약을 따로 펼쳐 대조할 수 있다. 두 프로그램이 읽는 기계 명세 자체가 틀렸다면 실제 타깃과의 대조가 필요하다.</p>
+      <div id="passage-separate--82955713fda47ed0" data-passage="separate" class="practice"><span class="head">연습 문제 14.1</span>
+        <p id="passage-separate--747a198dfeaeffeb" data-passage="separate">예제 14.1의 기계에서 곱셈 다음 덧셈을 발행할 수 없는 간격은 무엇인가? 스케줄러의 자원 예약 절차가 WB 예약을 빠뜨렸을 때, 스케줄러 자신의 장부로 하는 검사와 알고리즘 14.1은 각각 어떤 답을 내는가?</p>
+      </div>
+
+
+      <h2 data-passage="guarantees" id="guarantees"><span class="sec">14.2</span>검사마다 다른 보장</h2>
+      <p id="passage-guarantees--0bdfaeca8ffe471b" data-passage="guarantees"><code>store [p], 1; v = load [p]</code>에서 store → load 의존을 빼먹으면, 스케줄 검사기는 load를 먼저 배치한 시간표를 통과시킬 수 있다. 자원과 의존 검사는 입력으로 받은 그래프가 프로그램의 필수 순서를 모두 담고 있다고 전제한다.</p>
+      <div id="passage-guarantees--0492c40697a5ae22" data-passage="guarantees" class="def"><span class="head">정의 14.2 (검사의 보장과 신뢰 기반)</span>
+        <p id="passage-guarantees--948c977f6d71d35d" data-passage="guarantees">검사 C의 보장은 C가 받아들인 입력이 반드시 만족하는 성질이다. C의 신뢰 기반(trusted base)은 C를 통과한 입력이 실제로 맞다고 말하려면 참이어야 하지만 C가 확인하지 않는 가정들의 모음이다.</p>
+      </div>
+      <p id="passage-guarantees--f3df65745e91501c" data-passage="guarantees">표 14.1은 앞 장의 예제에 필요한 검사를 이 정의로 나눈 것이다. 각 행은 그 검사에 적힌 조건만 확인한다고 가정한다. 가속기 타임라인·수치 실행·유한 큐의 행은 12–13장을 전제한다. 표의 <strong>차분 실행(differential testing)</strong>은 같은 입력으로 두 실행을 돌려 결과를 비교하는 검사다.</p>
+      <div class="tbl-wrap wide"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 14.1 예제 검사의 보장과 신뢰 기반</caption>
+        <thead><tr><th>검사</th><th>보장</th><th>확인하지 않는 것</th><th>신뢰 기반</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-guarantees--9f83e5a9206c5b2b" data-passage="guarantees">영역의 경로별 실행 비교(8장)</td><td id="passage-guarantees--306f39278c680ebe" data-passage="guarantees">고른 경로·입력에서 코드 이동 전후의 관찰 결과 일치</td><td id="passage-guarantees--2807428214df2015" data-passage="guarantees">열거하지 않은 입력·예외, 실기계 실행</td><td id="passage-guarantees--a8d59175c345442a" data-passage="guarantees">CFG·술어·부작용의 모델, 기준 실행기</td></tr>
+          <tr><td id="passage-guarantees--99673f111bdad9a0" data-passage="guarantees">루프 변환·투기(9장)</td><td id="passage-guarantees--6a536dcc2d3ebd6a" data-passage="guarantees">반복 의존 조건과 선택한 입력의 차분 실행</td><td id="passage-guarantees--b1ca6ddc07b49837" data-passage="guarantees">시험하지 않은 주소·입력, 원전 ISA의 모든 투기 동작</td><td id="passage-guarantees--36a7e832f3bd8e88" data-passage="guarantees">alias·반복 거리·검사와 복구 모델</td></tr>
+          <tr><td id="passage-guarantees--bbcfe4b86ca1b61a" data-passage="guarantees">클러스터 합법성(10장)</td><td id="passage-guarantees--41e7ea5c59886dfc" data-passage="guarantees">피연산자 위치 (P), 이동 후의 의존·자원 조건</td><td id="passage-guarantees--2199e2ed18a65469" data-passage="guarantees">모델에 없는 bank·포트·물리 배선</td><td id="passage-guarantees--08e9281fdabb0ade" data-passage="guarantees">배정·이동 그래프와 클러스터 기계 모델</td></tr>
+          <tr><td id="passage-guarantees--264cd8281160d3d9" data-passage="guarantees">ISA 비용·세대 교체 재생(11장)</td><td id="passage-guarantees--a22b87f09f1629c4" data-passage="guarantees">예제의 의존·자원 비용과 반복별 레지스터 읽기</td><td id="passage-guarantees--e94d7a2a0d4def1c" data-passage="guarantees">실제 PC 제어, 인코딩, 예외·ABI를 포함한 바이너리 호환</td><td id="passage-guarantees--ebc22b3d0f2de60c" data-passage="guarantees">분기·hardware loop의 명시한 모델과 실행기</td></tr>
+          <tr><td id="passage-guarantees--04d46dad0ada1ec7" data-passage="guarantees">스케줄 합법성 (알고리즘 14.1)</td><td id="passage-guarantees--813fe5ce4ba6c6c5" data-passage="guarantees">주어진 E의 edge 지연, cycle별 자원 점유(issue 폭, slot, bank, offset 점유)</td><td id="passage-guarantees--6fecb0df982b38d5" data-passage="guarantees">E가 프로그램 의미를 빠짐없이 담았는지, 결과 값</td><td id="passage-guarantees--b9c623c1957d508a" data-passage="guarantees">기계 모델(지연, 예약표), 의존 추출</td></tr>
+          <tr><td id="passage-guarantees--cdef335f8770a466" data-passage="guarantees">modulo 합법성 (정의 6.2)</td><td id="passage-guarantees--61f1e64a817878f9" data-passage="guarantees">무한 반복 모델에서 s(v) − s(u) ≥ ℓ − d·II, residue별 자원 수요</td><td id="passage-guarantees--bd204e0778ebbe52" data-passage="guarantees">prologue·epilogue 생성, 물리 레지스터, MVE, 짧은 trip count</td><td id="passage-guarantees--38d9561f8b2926e2" data-passage="guarantees">루프 본체와 반복 거리 d가 옳다는 것</td></tr>
+          <tr><td id="passage-guarantees--ab8c0342ba8b5c58" data-passage="guarantees">차분 실행</td><td id="passage-guarantees--25a00a3174aed0de" data-passage="guarantees">주어진 입력에서 timed 실행(완료 먼저, 그다음 읽기)과 순차 reference의 최종 메모리가 같음</td><td id="passage-guarantees--0a11053da725d4c5" data-passage="guarantees">다른 입력, 모든 입력에 대한 동치, 레지스터 할당(값을 연산 이름으로 저장하므로 재사용과 덮어쓰기를 모델링하지 않는다. 7장 그림 7.2의 실패도 보지 못한다)</td><td id="passage-guarantees--1d27302179d9bc16" data-passage="guarantees">두 interpreter가 함께 쓰는 연산 의미, reference가 원본 프로그램이라는 것</td></tr>
+          <tr><td id="passage-guarantees--0c95761e94622788" data-passage="guarantees">레지스터 할당</td><td id="passage-guarantees--6c58560eeb17444d" data-passage="guarantees">같은 레지스터를 받은 수명 구간이 겹치지 않음</td><td id="passage-guarantees--be80e35299cddb42" data-passage="guarantees">수명 구간 자체가 옳은지, spill, ABI</td><td id="passage-guarantees--7343c00d2aff7008" data-passage="guarantees">수명 계약(7장 정의 7.2)과 구간의 계산</td></tr>
+          <tr><td id="passage-guarantees--6d9e09c76985037c" data-passage="guarantees">가속기 타임라인의 토큰·엔진·구간 겹침 검사</td><td id="passage-guarantees--56320257777adc96" data-passage="guarantees">완료 토큰 순서, 엔진마다 한 작업, 실행 구간이 겹치는 같은 버퍼 접근(쓰기 포함) 없음</td><td id="passage-guarantees--4a786d1dab51469d" data-passage="guarantees">버퍼 값의 수명(14.6절), 실제 메모리 가시성</td><td id="passage-guarantees--bc265b1e8f60b128" data-passage="guarantees">토큰 = 모든 엔진에 보이는 완료된 쓰기</td></tr>
+          <tr><td id="passage-guarantees--847762b8b99aa1e4" data-passage="guarantees">가속기 수치 실행</td><td id="passage-guarantees--e73458c399fdf1fe" data-passage="guarantees">주어진 타임라인 하나에서 tile tag가 맞는 값을 읽고, 출력이 기준이 되는 닫힌 식과 같음</td><td id="passage-guarantees--6eb05f4af615893d" data-passage="guarantees">다른 타임라인, 지연 흔들림의 다른 경우</td><td id="passage-guarantees--3909fbe18d0fdfb9" data-passage="guarantees">작업마다 붙인 tile tag, 닫힌 식의 유도</td></tr>
+          <tr><td id="passage-guarantees--97d2543f6d634519" data-passage="guarantees">큐 실행</td><td id="passage-guarantees--1e8b035bb8592ab7" data-passage="guarantees">주어진 명령 흐름과 FIFO 깊이에서 완료 또는 교착</td><td id="passage-guarantees--79a53cdc1b4d6230" data-passage="guarantees">다른 흐름, 모든 프로그램의 진행성</td><td id="passage-guarantees--99a6736886f687cb" data-passage="guarantees">순서대로 투입, 엔진당 실행 칸 하나</td></tr>
+        </tbody>
+      </table></div>
+      <p id="passage-guarantees--5a8cd57a0116da9f" data-passage="guarantees">스케줄 검사, 차분 실행, 식의 기호 비교는 서로 다른 버그를 잡는다. 예제 14.2는 한 가지 버그를 세 방법에 차례로 넣어 본다.</p>
+      <div id="passage-guarantees--3a2e3da8742aa178" data-passage="guarantees" class="example"><span class="head">예제 14.2 (상수를 바꾸는 "최적화")</span>
+        <p id="passage-guarantees--bce10539ce681ff7" data-passage="guarantees">상수 곱-덧셈의 상수 a를 3에서 4로 잘못 바꾸는 변환이 있다고 하자. 스케줄 합법성 검사는 통과한다. 의존 그래프의 모양과 지연이 그대로이기 때문이다. 차분 실행도 바뀐 프로그램을 reference로 쓰면 통과한다. 입력 x = [1, 2, 3, 4]에 바뀐 식 4·x + 7을 양쪽에서 계산하면 y = [11, 15, 19, 23]으로 같기 때문이다. 원본 프로그램을 reference로 써야 y = [10, 13, 16, 19]와 달라 잡힌다. 차분 실행의 보장은 reference가 무엇이냐에 달려 있다. 식을 기호로 비교하면(3·x + 7 대 4·x + 7) 입력을 고르지 않고도 두 식이 같은 함수가 아님을 안다. 반대로 차분 실행은 x = 0만 시험하면 이 버그를 놓친다. 두 식이 x = 0에서만 같기 때문이다.</p>
+      </div>
+      <p id="passage-guarantees--ddf39392e62ad5b1" data-passage="guarantees">검사기가 아무것도 거부하지 않는 함수여도 올바른 스케줄에 대한 테스트는 모두 통과한다. 검사기를 시험하려면 틀린 입력을 만들어 거부되는지 봐야 한다.</p>
+      <div id="passage-guarantees--63dcddc425d1fe62" data-passage="guarantees" class="def"><span class="head">정의 14.3 (손상 실험, corruption test)</span>
+        <p id="passage-guarantees--589b0736f793a580" data-passage="guarantees">올바른 입력을 정해진 방식으로 하나씩 망가뜨려 검사기가 각각을 거부하는지 확인하는 시험을 손상 실험이라고 한다. 소프트웨어 시험에서 말하는 mutation testing은 입력 대신 시험 대상 프로그램(여기서는 검사기)을 바꾼 변형을 만들고, 시험이 그 변형을 걸러 내는지 본다. 모든 입력을 받아들이도록 바꾼 검사기도 그런 변형이며, 손상 실험은 그것을 걸러 낸다.</p>
+      </div>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 14.2 손상 실험 여섯 가지와 위반 조건</caption>
+        <thead><tr><th>손상</th><th>잡는 검사</th><th>위반 조건</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-guarantees--16ee7d7bb3043965" data-passage="guarantees">1. 상수 곱-덧셈의 M0를 cycle 1로</td><td id="passage-guarantees--e69929ce3294d60e" data-passage="guarantees">스케줄(의존)</td><td id="passage-guarantees--ac71090faefc526e" data-passage="guarantees">L0→M0의 간격 1 &lt; 지연 2</td></tr>
+          <tr><td id="passage-guarantees--ce8e377434763d8a" data-passage="guarantees">2. L1을 cycle 0으로</td><td id="passage-guarantees--b62f50eb14761f90" data-passage="guarantees">스케줄(자원)</td><td id="passage-guarantees--842028ff226d8d76" data-passage="guarantees">cycle 0의 L0·L1: LD 수요 2 &gt; 용량 1(bank0도 수요 2 &gt; 용량 1)</td></tr>
+          <tr><td id="passage-guarantees--8207193b7601e9c1" data-passage="guarantees">3. 쓰기 포트 offset 충돌: 그림 2.2의 기계에 offset 2에서 WB를 쓰는 load를 더하고(연습 문제 2.2), load a를 cycle 0, 덧셈 b를 cycle 1에</td><td id="passage-guarantees--d9b6071b9dbe4d60" data-passage="guarantees">스케줄(offset 점유)</td><td id="passage-guarantees--554d213ed20e3470" data-passage="guarantees">cycle 2의 a·b: WB 수요 2 &gt; 용량 1</td></tr>
+          <tr><td id="passage-guarantees--7dac91aa409d66c8" data-passage="guarantees">4. 겹치는 두 수명(a는 [0, 3), b는 [1, 4))에 같은 레지스터</td><td id="passage-guarantees--30eabe20ec43d9f5" data-passage="guarantees">할당</td><td id="passage-guarantees--496a3b0af6719713" data-passage="guarantees">a·b의 수명 구간이 겹침</td></tr>
+          <tr><td id="passage-guarantees--565358911aa866b6" data-passage="guarantees">5. 버퍼 재사용 의존 제거</td><td id="passage-guarantees--6d40b60a425b3a40" data-passage="guarantees">타임라인(구간 겹침)</td><td id="passage-guarantees--a771ab9de37e5bd0" data-passage="guarantees">T0의 읽기와 L2의 쓰기가 x0에서 겹침</td></tr>
+          <tr><td id="passage-guarantees--5ac3198ff09e624c" data-passage="guarantees">6. 계획은 그대로, DMA 시간만 증가</td><td id="passage-guarantees--775bd123fc6411c7" data-passage="guarantees">타임라인(토큰)</td><td id="passage-guarantees--ea863c7a56ca3de8" data-passage="guarantees">L0 완료 9 &gt; T0 시작 4</td></tr>
+        </tbody>
+      </table></div>
+      <p id="passage-guarantees--b1d320831bd45661" data-passage="guarantees">각 손상 실험은 표의 위반 조건 하나를 시험한다. 손상 5와 6은 12–13장의 타일 예제를 전제하고, 손상 6의 DMA 시간은 표 13.1의 지연 표본이다. 손상 5에서 재사용 의존을 빼면 실행 구간이 실제로 겹쳐 검사가 거부한다. <a href="#gap">14.6절</a>에서는 구간이 겹치지 않게 배치해 같은 검사가 놓치는 경우를 본다.</p>
+      <div id="passage-guarantees--b513518e917f2896" data-passage="guarantees" class="practice"><span class="head">연습 문제 14.2</span>
+        <p id="passage-guarantees--164cc21a9c6354a4" data-passage="guarantees">다음 중 차분 실행만으로 잡을 수 없는 것은? (가) 같은 bank를 두 연산이 같은 cycle에 쓰는 스케줄 (나) 상수 바꾸기(원본을 reference로 사용) (다) 기계 모델과 실제 하드웨어의 지연 차이</p>
+      </div>
+
+
+      <h3 data-passage="regression-workflow" id="regression-workflow"><span class="sec">14.2.1</span>실패 조건에 맞는 검사를 고르기</h3>
+      <p id="passage-regression-workflow--2185e6494fda36bb" data-passage="regression-workflow">예제 14.2에서 차분 실행은 원본을 기준으로 삼고 x ≠ 0인 입력을 넣어야 상수 바꾸기를 잡았다. 이처럼 차분 실행에서는 기준 프로그램과 오류를 드러낼 입력을 함께 골라야 한다. 실패의 종류가 다르면 그것을 관찰할 검사도 다르다. 아래 표는 실패마다 검사를 짝지은 것이다.</p>
+      <div class="tbl-wrap"><table><caption>실패 조건과 그 조건을 관찰할 검사</caption><thead><tr><th>실패</th><th>검사할 것</th></tr></thead><tbody>
+        <tr><td id="passage-regression-workflow--67f28f6d5512567d" data-passage="regression-workflow">계산 결과가 틀림</td><td id="passage-regression-workflow--15f922eee674527d" data-passage="regression-workflow">원본 프로그램을 기준으로 한 값 비교 또는 의미 검증</td></tr>
+        <tr><td id="passage-regression-workflow--aef25b8da6fcc642" data-passage="regression-workflow">값의 정의가 빠짐</td><td id="passage-regression-workflow--5b6a0572d4f1ede4" data-passage="regression-workflow">기계 IR의 def-use 불변식 검사</td></tr>
+        <tr><td id="passage-regression-workflow--9ac20aa679c7ab63" data-passage="regression-workflow">불법 packet이 나옴</td><td id="passage-regression-workflow--802afc4712c12a09" data-passage="regression-workflow">타깃의 packet·인코딩·자원 제약 검사</td></tr>
+        <tr><td id="passage-regression-workflow--cb8001c1b2cab7cd" data-passage="regression-workflow">처리량이 떨어짐</td><td id="passage-regression-workflow--7b247d541efdb532" data-passage="regression-workflow">입력 크기·타깃·옵션을 고정한 성능 지표 비교</td></tr>
+      </tbody></table></div>
+      <p id="passage-regression-workflow--724445a094d32dfa" data-passage="regression-workflow">LLVM의 <code>FileCheck</code>는 출력 패턴을 검사하고 <code>lit</code>은 테스트 명령을 실행한다<cite data-ref="llvm23-testing"></cite>. 어떤 성질을 검사할지는 테스트 작성자가 정해야 한다. <code>-verify-machineinstrs</code>는 표의 둘째 행처럼 정의가 빠진 기계 IR을 거부한다. 그러나 이 검사가 기계 IR을 받아들였더라도 모든 타깃 시간 계약이나 원본과의 의미 동치를 확인한 것은 아니다. <a href="apB-hexagon.html#hexagon-debug">B.7절</a>에서는 정의를 지운 MIR을 거부하는 손상 실험과, 실제 버그를 패스 하나의 회귀 테스트로 좁히는 절차를 다룬다.</p>
+
+      <h2 data-passage="tv" id="tv"><span class="sec">14.3</span>Translation validation</h2>
+      <p id="passage-tv--3c9f73af3783c830" data-passage="tv"><strong>translation validation(번역 검증)</strong>은 원본 IR과 생성 코드 한 쌍을 검사한다. 모델이 허용하는 각 초기 상태에서 결과 코드의 동작을 원본이 허용하는지 확인한다. 차분 실행은 같은 입력으로 두 코드를 돌려 그 입력에서 관찰한 결과만 비교한다.</p>
+      <p id="passage-tv--8c52966c59aa54d4" data-passage="tv">run(P, m)은 초기 상태 m에서 프로그램 P를 실행한 결과다. observe는 그 결과에서 비교할 행동을 꺼내는 함수다. 결정적으로 끝나는 실행에서는 8장의 정의 8.1처럼 최종 메모리, 출력과 프로그램 오류 예외의 열, 부분 프로그램 밖에서 읽는 레지스터 값을 비교한다. 여러 행동을 허용하는 프로그램은 이 관찰들의 집합으로 비교한다.</p>
+      <div id="passage-tv--02a1760acb3f918e" data-passage="tv" class="def"><span class="head">정의 14.4 (의미 보존과 refinement)</span>
+        <p id="passage-tv--50bcf6d65fb54961" data-passage="tv">허용된 모든 초기 상태 m에 대해 observe(run(source, m)) = observe(run(target, m))이면 target이 source의 의미를 보존한다고 한다. source가 여러 행동을 허용하거나 정의되지 않은 행동(UB)을 가질 수 있으면, target이 낼 수 있는 행동의 집합이 source가 허용하는 행동의 집합에 포함될 때 target이 source를 refine한다고 한다.</p>
+      </div>
+      <p id="passage-tv--d8b043df2114ee55" data-passage="tv">32비트 정수 연산을 오버플로 시 순환하도록 정의한 결정적 모델에서는 UB가 없으므로 등식으로 충분하다. 일반 언어에서는 포함이 필요하다. 예를 들어 source의 행동이 정의되지 않는 입력에서는 source가 어떤 행동이든 허용한다. 포함 관계는 target이 그 가운데 일부만 내도 성립한다. 등식은 두 행동 집합이 같기를 요구하므로, 행동이 하나로 정해진 target은 이 기준을 통과하지 못한다. 포함을 깨는 예로는 8장의 투기 load가 있다. 경계 검사에서 실패해 load를 건너뛰는 실행을 보자. target이 load를 검사 앞으로 옮겨 그 실행에 fault를 추가하면, source가 허용하는 동작의 범위를 벗어난다. fault를 미뤄 두었다가 검사에서 처리하는 load를 쓰거나 그 주소가 fault를 낼 수 없음을 보일 수 있을 때 그 이동이 허용된다.</p>
+      <p id="passage-tv--a3c533233447afc1" data-passage="tv">번역할 때마다 원본 프로그램 하나와 결과 프로그램 하나를 얻는다. 이 쌍을 받아 의미를 검사하는 방법을 다음과 같이 정의한다.</p>
+      <div id="passage-tv--ea1cfee7b7e2f8b0" data-passage="tv" class="def"><span class="head">정의 14.5 (translation validation)</span>
+        <p id="passage-tv--2701c956637d79bc" data-passage="tv">번역기(컴파일러나 그 한 단계)가 모든 입력에 대해 옳다고 미리 증명하는 대신, 번역을 한 번 할 때마다 결과 코드가 프로그램 입력마다 원본의 의미를 보존하거나 refine하는지 검사하는 방법을 translation validation이라고 한다.</p>
+      </div>
+      <p id="passage-tv--3020d6e0a01dfb2a" data-passage="tv">Pnueli, Siegel, Singerman은 이 생각을 동기 언어 SIGNAL에서 C로의 번역에 대해 처음 제시했다<cite data-ref="pnueli1998" data-loc="초록"></cite>. Necula는 GCC의 최적화 단계 전후 중간 표현을 비교하는 검사기를 만들었고, 현실적인 컴파일러의 여러 변환을 검사하는 기반을 컴파일러 단계 하나를 구현하는 정도의 노력으로 만들 수 있다고 보고했다<cite data-ref="necula2000" data-loc="초록"></cite>. translation validation은 성질 14.1과 구조가 같다. 검사기가 건전하면 최적화기는 믿을 필요가 없다. 차이는 검사기가 확인하는 것이 (D)와 (R)이 아니라 정의 14.4의 의미 보존이라는 데 있다.</p>
+      <figure class="diagram">
+        <svg viewBox="0 0 640 200" role="img" aria-label="translation validation의 구조. 원래 basic block이 비신뢰 oracle로 가서 bundle 목록이 되고, 증명된 검사기가 원래 block과 결과를 비교해 받아들이거나 거부한다">
+          <rect class="box" x="10" y="80" width="120" height="44" rx="6"/><text x="70" y="100" text-anchor="middle" font-size="13" font-weight="700">원래 basic block</text><text x="70" y="117" text-anchor="middle" font-size="12" class="muted">순차 의미</text>
+          <rect x="180" y="20" width="150" height="50" rx="6" fill="var(--surface-2)" stroke="var(--line-2)" stroke-dasharray="5 3"/><text x="255" y="42" text-anchor="middle" font-size="13" font-weight="700">스케줄러 (oracle)</text><text x="255" y="60" text-anchor="middle" font-size="12" class="muted">믿지 않음 · 지연 모델 포함</text>
+          <rect class="box" x="370" y="20" width="120" height="50" rx="6"/><text x="430" y="42" text-anchor="middle" font-size="13" font-weight="700">bundle 목록</text><text x="430" y="60" text-anchor="middle" font-size="12" class="muted">병렬 의미</text>
+          <rect x="250" y="130" width="230" height="56" rx="6" fill="none" stroke="var(--ok)" stroke-width="2"/><text x="365" y="152" text-anchor="middle" font-size="13" font-weight="700">검사기 (증명됨)</text><text x="365" y="171" text-anchor="middle" font-size="12" class="muted">기호 실행으로 두 block 비교, bundle마다 순차 = 병렬</text>
+          <g class="arrow" stroke-width="1.5"><path d="M130 92 L180 50"/><path d="M330 45 L370 45"/><path d="M430 70 L430 130"/><path d="M130 112 L250 152"/><path d="M480 158 L540 158"/></g>
+          <text x="548" y="152" font-size="13" font-weight="700" style="fill:var(--ok)">받아들임</text><text x="548" y="170" font-size="13" font-weight="700" style="fill:var(--bad)">또는 거부</text>
+        </svg>
+        <figcaption id="passage-tv--faeef64dc25fd638" data-passage="tv">그림 14.1 CompCert-KVX의 postpass 스케줄링 검증. 점선 상자는 증명하지 않는 부분, 녹색 상자는 Coq로 증명한 부분이다. 지연 모델은 oracle 안에만 있고 검사기는 순서와 값만 본다.</figcaption>
+      </figure>
+      <p id="passage-tv--131e6fd5721f12c5" data-passage="tv">Six, Boulmé, Monniaux는 검증된 C 컴파일러 CompCert에 Kalray KVX VLIW 코어용 backend를 넣고, 이 구조로 명령 스케줄링을 검증했다. 초록에 따르면 이전의 CompCert는 순차 의미의 명령어 집합만 지원했고 명령 순서를 바꾸지 않았으며, 이 backend가 확장 가능하고 효율적인 명령 스케줄링을 제공한 첫 CompCert backend다<cite data-ref="six2020" data-loc="초록"></cite>.</p>
+      <p id="passage-tv--4148f1161e831a3a" data-passage="tv">그림 14.1의 구조는 CompCert-KVX의 Coq 모듈에서 그대로 읽힌다. <code>PostpassScheduling</code> 모듈은 스케줄러를 “basic block을 받아 스케줄된 bundle과 제어 정보를 돌려주는 oracle”이라는 공리 <code>schedule</code>로만 선언한다.</p>
+      <p id="passage-tv--d74d54e5b41941ed" data-passage="tv">의미에 관한 검사는 둘이다. <code>verify_schedule</code>은 bundle들을 이어 붙인 block과 원래 block이 같은 일을 하는지 <code>bblock_simub</code>로 확인하고, <code>verify_par</code>는 bundle마다 순차 의미와 병렬 의미가 같은지 <code>bblock_para_check</code>로 확인한다. <code>verify_size</code>는 코드 크기에 대한 별도 조건을 확인한다<cite data-ref="compcert-kvx-doc" data-loc="PostpassScheduling 모듈"></cite>.</p>
+      <p id="passage-tv--9605a5c641eae85b" data-passage="tv">두 검사가 확인하는 조건을 상수 곱-덧셈의 한 반복으로 비교해 보자. 원래 block의 L, M, A, S를 기호 실행하면 x[i]를 특정 숫자로 정하지 않고도 y[i]에 쓸 식 3·x[i] + 7을 얻는다. bundle을 펼친 명령열에서 곱셈 상수를 4로 바꾸면 4·x[i] + 7이 나온다. 두 식은 같은 함수가 아니므로 순차 의미부터 달라진다.</p>
+      <p id="passage-tv--e2433fbf8993f531" data-passage="tv">이번에는 M과 A를 그 순서로 한 bundle에 넣고 상수는 그대로 두자. bundle을 펼치면 명령열은 원래와 같다. bundle 안의 모든 연산이 발행 전 레지스터를 읽는 예제에서는 A가 M의 새 결과를 읽지 못한다. 이때 달라지는 것은 bundle 하나의 순차 의미와 병렬 의미다.</p>
+      <p id="passage-tv--c132dd3bea10405a" data-passage="tv">후속 연구는 검증 범위를 superblock으로 넓혀 분기를 넘어 명령을 옮긴다. 그 검사기는 register liveness를 고려한 superblock 사이의 시뮬레이션 검사이고, 같은 기호 식을 한 번만 만들어 공유하는 hash-consing을 쓰는 기호 실행에 기반한다<cite data-ref="six2022" data-loc="초록"></cite>.</p>
+      <p id="passage-tv--b9a1c3ce5e78337c" data-passage="tv">KVX 사례에는 인터록을 갖춘 타깃이라는 전제가 있다. 3장의 인터록 모델에서는 합법적인 bundle을 순서대로 발행하고, 값이 준비되는지와 레지스터 읽기·쓰기 순서를 하드웨어가 보장한다. 그래서 Coq 검사는 명령의 순서와 의미를 비교할 수 있다.</p>
+      <p id="passage-tv--9ef193cd956b33c3" data-passage="tv">노출 파이프라인에서는 같은 명령 순서여도 읽기 시각에 따라 값이 달라진다. 그런 타깃의 검사기는 발행 시각, 기록과 읽기의 순서, 자원 예약까지 대조해야 한다.</p>
+      <p id="passage-tv--d3a4e2bc9b1a2f4e" data-passage="tv">CompCert의 증명은 Coq의 의미 모델에 대한 것이다. 실제 KVX에서도 같은 보장을 얻으려면 그 모델이 기계와 맞고, 증명 검사와 OCaml 추출, 증명 밖 도구가 올바르게 동작해야 한다. 성능이나 최적성을 평가하려면 시간과 비용을 따로 확인한다.</p>
+      <div id="passage-tv--31744fa246c22a7c" data-passage="tv" class="practice"><span class="head">연습 문제 14.3</span>
+        <p id="passage-tv--e808568daea31eec" data-passage="tv">interlock VLIW용 translation validator를 노출 파이프라인 기계에 그대로 쓰면 무엇을 놓칠 수 있는가? 놓치는 스케줄의 예를 3장의 예제로 하나 들어라.</p>
+      </div>
+
+
+      <h2 data-passage="bounds" id="bounds"><span class="sec">14.4</span>하한과 최적성</h2>
+      <p id="passage-bounds--e003d3f4f77fd07b" data-passage="bounds">greedy-trap에서 list scheduler는 8 cycle을 찾고, 경로와 자원의 단순 하한은 6이다. 이 범위를 줄이려면 ADD를 기다리는 시간을 세면 된다. copy 세 개를 하나의 ADD에 넣으면 마지막 copy를 발행하기까지 최소 2 cycle이 걸리고, 그 copy 뒤에도 적어도 5 cycle이 남는다. 따라서 5장의 7 cycle 시간표가 최적이다.</p>
+      <div id="passage-bounds--3c03a1a4ae2df465" data-passage="bounds" class="def"><span class="head">정의 14.6 (하한, 최적, 간격)</span>
+        <p id="passage-bounds--5a38bbf946ebbbd4" data-passage="bounds">그래프 G와 기계 모델에서 모든 합법 스케줄 σ의 완료 시간이 T(σ) ≥ L이면 L을 <strong>하한</strong>이라 한다. 합법 스케줄 σ*가 가장 짧은 완료 시간 T* = T(σ*)를 달성하면 <strong>최적</strong>이다.</p>
+        <p id="passage-bounds--c888961a8d3403a1" data-passage="bounds">이미 찾은 합법 스케줄의 완료 시간을 U라 하면 L ≤ T* ≤ U다. 이 장의 표는 하한과 상한의 상대 간격을 (U − L) / U로 표시한다. 실제 최적값과의 차이 U − T*는 T*를 확인한 뒤에 계산할 수 있다.</p>
+      </div>
+      <p id="passage-bounds--1407ed5d90d0074c" data-passage="bounds">U와 L이 같으면 그 해가 최적이다. 예를 들어 U = 8, L = 6일 때 하한과의 차이는 2 cycle이다. 탐색으로 T* = 7을 확인하면 실제 최적값과의 차이는 1 cycle이다.</p>
+      <p id="passage-bounds--24fdf4f9aa50b3ce" data-passage="bounds">greedy-trap은 연산 9개짜리 직선 코드이며, 4장 예제 4.7과 5장 5.5절이 쓴 예제다. copy 셋(n0, n1, n2)이 ADD 유닛 하나를, 곱셈 셋(n3, n4, n5)이 MUL 유닛 하나를, store 셋(s0, s1, s2)이 ST 유닛 하나와 bank1을 나눠 쓴다. 지연은 copy 1, 곱셈 3, store 1이다(그림 14.2, 4장의 그림을 높이와 함께 다시 그린 것).</p>
+      <figure class="diagram">
+        <svg viewBox="0 0 640 300" role="img" aria-label="greedy-trap의 의존성 그래프. n0에서 n1, n4, s1로 가는 경로가 높이 6을 만든다">
+          <g class="arrow" stroke-width="1.5">
+            <path d="M200 58 L200 98"/><path d="M215 58 L335 168"/><path d="M455 58 L475 168"/><path d="M440 58 L215 168"/><path d="M445 58 L345 168"/>
+            <path d="M350 198 L350 238"/><path d="M480 198 L480 238"/>
+          </g>
+          <g stroke="var(--bad)" stroke-width="3.5" fill="none"><path d="M200 58 L200 98"/><path d="M200 128 L200 168"/><path d="M200 198 L200 238"/></g>
+          <g stroke-width="2.5" fill="var(--surface)">
+            <rect x="168" y="28" width="64" height="30" rx="5" stroke="var(--c-add)"/><rect x="418" y="28" width="64" height="30" rx="5" stroke="var(--c-add)"/>
+            <rect x="168" y="98" width="64" height="30" rx="5" stroke="var(--c-add)"/>
+            <rect x="168" y="168" width="64" height="30" rx="5" stroke="var(--c-mul)"/><rect x="318" y="168" width="64" height="30" rx="5" stroke="var(--c-mul)"/><rect x="448" y="168" width="64" height="30" rx="5" stroke="var(--c-mul)"/>
+            <rect x="168" y="238" width="64" height="30" rx="5" stroke="var(--c-st)"/><rect x="318" y="238" width="64" height="30" rx="5" stroke="var(--c-st)"/><rect x="448" y="238" width="64" height="30" rx="5" stroke="var(--c-st)"/>
+          </g>
+          <g font-size="13" font-weight="700" text-anchor="middle" class="mono">
+            <text x="200" y="48">n0</text><text x="450" y="48">n2</text><text x="200" y="118">n1</text>
+            <text x="200" y="188">n4</text><text x="350" y="188">n5</text><text x="480" y="188">n3</text>
+            <text x="200" y="258">s1</text><text x="350" y="258">s2</text><text x="480" y="258">s0</text>
+          </g>
+          <g font-size="12" class="muted">
+            <text x="240" y="48">h=6</text><text x="490" y="48">h=5</text><text x="240" y="118">h=5</text>
+            <text x="240" y="188">h=4</text><text x="390" y="188">h=4</text><text x="520" y="188">h=4</text>
+            <text x="240" y="258">h=1</text><text x="390" y="258">h=1</text><text x="520" y="258">h=1</text>
+          </g>
+          <g font-size="12"><text x="20" y="48">ADD</text><text x="20" y="118">ADD</text><text x="20" y="188">MUL</text><text x="20" y="258">ST, bank1</text></g>
+        </svg>
+        <figcaption id="passage-bounds--c3ae7462811accb6" data-passage="bounds">그림 14.2 greedy-trap의 의존성 그래프와 높이 h. copy에서 나가는 edge의 지연은 1, 곱셈에서 store로 가는 edge의 지연은 3이다. 굵은 경로 n0 → n1 → n4 → s1이 높이 6을 만든다.</figcaption>
+      </figure>
+      <p id="passage-bounds--ace69ebb053ea538" data-passage="bounds">가장 단순한 하한은 4장 성질 4.5의 두 하한이다. 높이 h(v)(정의 4.6)의 최댓값인 경로 하한(성질 4.4)과, 2장 성질 2.2의 자원 하한 max<sub>r</sub> ⌈D(r) / c(r)⌉이다. greedy-trap에서 높이의 최댓값은 h(n0) = 1 + 1 + 3 + 1 = 6이고, 자원 수요는 ADD, MUL, ST, bank1이 모두 3, issue는 ⌈9/4⌉ = 3이다. 하한은 max(6, 3) = 6이다. list의 8과 하한 6 사이에서 최적은 6, 7, 8 중 하나다. 단순한 하한은 여기서 멈춘다. 경로 하한은 자원을 무시하고 자원 하한은 순서를 무시하기 때문이다. 둘을 자원 하나 위에서 섞으면 더 강해진다.</p>
+      <div id="passage-bounds--f7e6f0a4383c99fc" data-passage="bounds" class="prop"><span class="head">성질 14.2 (자원 위의 경로 결합 하한)</span>
+        <p id="passage-bounds--94666e45ac542d2f" data-passage="bounds">용량 1인 자원 r과, r을 쓰는 연산들로 이루어진 비어 있지 않은 집합 S ⊆ V가 있고, S의 모든 연산이 r을 같은 offset에서 연속 d cycle 동안 점유한다고 하자. e(v)를 가장 이른 시각(정의 4.8)이라 하면 T ≥ LB<sub>r</sub> = min<sub>v∈S</sub> e(v) + (|S| − 1)·d + min<sub>v∈S</sub> h(v)이다.</p>
+        <p id="passage-bounds--a54bfca8eaf99e0f" data-passage="bounds" class="proof">S의 연산들은 r을 겹치지 않게 써야 하므로 발행 cycle을 정렬하면 이웃끼리 d 이상 떨어진다. 가장 먼저 발행되는 것도 min e 이전에는 발행될 수 없으므로, 마지막에 발행되는 연산 v는 min e + (|S| − 1)·d 이후에 발행된다. 성질 4.4의 논증으로 v의 발행 뒤 적어도 h(v) ≥ min h가 더 걸린다.</p>
+      </div>
+      <p id="passage-bounds--8e80b72c2b7ed012" data-passage="bounds">5장 성질 5.5(나)도 같은 논증을 쓴다. 곱셈 셋이 모두 n2를 기다리므로 n2 뒤에 MUL 하나에 한 줄로 서야 한다는 것이다. 다만 5.5(나)는 σ(n2)에서 출발해 T(σ) ≥ σ(n2) + 7을 얻으므로 하한이 스케줄에 따라 달라진다. 성질 14.2는 출발점을 스케줄과 무관한 가장 이른 시각의 최솟값으로 바꾸어, 용량 1인 모든 자원에 쓸 수 있는 하한으로 만든 것이다.</p>
+      <p id="passage-bounds--fdac2a0fc6223770" data-passage="bounds">ADD에서 S = {n0, n1, n2}, e는 0, 1, 0, 높이는 6, 5, 5이므로 LB<sub>ADD</sub> = 0 + 2 + 5 = 7이다. MUL에서는 곱셈이 모두 copy를 기다려 e의 최솟값이 1, 높이가 모두 4이므로 LB<sub>MUL</sub> = 1 + 2 + 4 = 7이다. 하한이 7로 올라가 최적은 7 또는 8이다. 길이 7인 스케줄을 하나 찾으면 최적이 7로 확정되고, 14.5절의 탐색이 그 스케줄을 찾는다. 5장 성질 5.5(가)는 같은 결론을 T(σ) = 6의 모순으로 보였다. 다만 14.5절의 탐색처럼 경로·자원 하한만 쓰는 탐색은 6에서 시작하므로 완료 시간 6을 따로 배제해야 한다.</p>
+      <p id="passage-bounds--026000753899faae" data-passage="bounds">문제에 맞춘 하한이 휴리스틱의 결과를 탐색 없이 최적으로 증명하는 경우도 있다.</p>
+      <div id="passage-bounds--d7bbbea35bca68c8" data-passage="bounds" class="example"><span class="head">예제 14.3 (공유 DMA의 49는 최적이다)</span>
+        <p id="passage-bounds--1a9c41a87b294a9a" data-passage="bounds">이 예제는 12장의 타일 파이프라인을 전제한다. L과 S가 DMA 하나를 나눠 쓰면 예제 12.6의 스케줄은 49 cycle에 끝난다. 12장 <a href="ch12-tiles.html#optimal49">성질 12.5</a>의 증명을 요약하면 다음과 같다. 가장 늦게 시작하는 tensor 작업의 시작을 τ라 하자. τ까지 DMA는 load 여섯(24 cycle)과, 재사용 의존 S<sub>i</sub> → T<sub>i+2</sub> 때문에 store S<sub>0</sub>–S<sub>3</sub>(12 cycle)를 마쳐야 한다. 모든 tensor 작업은 cycle 4 이후에 시작해 10 이후에 끝나므로, 재사용 의존으로 그 완료를 기다리는 L<sub>2</sub> 이후의 load는 10 전에, V를 기다리는 store는 12 전에 시작할 수 없다. 그래서 처음 10 cycle 안에는 L<sub>0</sub>, L<sub>1</sub>만 할 수 있어 DMA가 적어도 2 cycle 쉰다. 그러므로 τ ≥ 36 + 2 = 38이고, 그 뒤 tensor·vector·store에 6 + 2 + 3 = 11 cycle이 더 들어 T ≥ 49다. 상한과 하한이 만났으므로 탐색할 것이 없다.</p>
+        <p id="passage-bounds--b35fb079809948a0" data-passage="bounds">이 하한은 문제의 구조에서 나왔다. 일반 공식처럼 보이는 "첫 타일 15 cycle에 타일 간격 하한 7을 다섯 번 더한 15 + 5·7 = 50"은 하한이 아니다. 49가 그보다 작다. 주기 스케줄의 계산은 정상 상태의 처리량을 말할 뿐 유한한 작업 그래프의 완료 시간 하한이 아니다. 증명의 범위도 정해져 있다. 버퍼 2개의 k mod 2 배정, 재사용 의존, 고정 작업 시간 가운데 하나라도 바뀌면 다시 따져야 한다. 이 하한의 계산은 DMA의 cycle당 작업량만 세므로, 작업을 중간에 끊을 수 없다는 가정에는 기대지 않는다(12.5절).</p>
+      </div>
+      <div id="passage-bounds--ed5ed64792bc460a" data-passage="bounds" class="practice"><span class="head">연습 문제 14.4</span>
+        <p id="passage-bounds--31201636157228cc" data-passage="bounds">곱셈기의 점유가 3이면 경로·자원 하한과 LB<sub>MUL</sub>은 각각 얼마인가? list는 12, 탐색 결과는 11이다. 어느 하한이 최적값과 같은가?</p>
+      </div>
+
+
+      <h2 data-passage="exact" id="exact"><span class="sec">14.5</span>정확 탐색</h2>
+      <p id="passage-exact--a6bf991fbca6b04a" data-passage="exact">greedy-trap에 탐색 예산을 0으로 주면 기존 8 cycle 해와 하한 6이 남는다. 발행 시각 후보를 4번 시험하면 6 cycle을 배제하고, 31번 시험하면 7 cycle 해를 찾아 최적을 확정한다. 여기서는 부분 시간표에 발행 시각 후보 하나를 시험할 때마다 탐색 노드를 하나로 센다. 검사에서 거부된 후보도 포함한다.</p>
+      <div id="passage-exact--9d054f28ad3451c5" data-passage="exact" class="def"><span class="head">정의 14.7 (horizon 판정 문제)</span>
+        <p id="passage-exact--9973596fb9055ee7" data-passage="exact">완료 시간 한도(horizon) H에 대해 F(H)는 "T(σ) ≤ H인 합법 스케줄 σ가 있는가"라는 판정 문제다. F는 H에 대해 단조이고(F(H)가 참이면 F(H + 1)도 참), 최적 완료 시간은 F(H)가 참인 가장 작은 H다.</p>
+      </div>
+      <p id="passage-exact--594a38dd86a9f532" data-passage="exact">알고리즘 14.2는 하한부터 H를 하나씩 올리며 F(H)를 깊이 우선 탐색으로 푼다.</p>
+      <div id="passage-exact--376b3ad2fa5ae187" data-passage="exact" class="algo"><span class="head">알고리즘 14.2 (horizon 탐색)</span>
+<pre id="passage-exact--34d5f83122375bec" data-passage="exact">incumbent ← 검사에 통과한 list 스케줄; U ← T(incumbent)  # greedy-trap: 8
+L ← max(resource_bound, max h)                         # 6
+for H in L .. U − 1:
+    연산을 Kahn의 위상 순서(4장)로 방문하는 깊이 우선 탐색:
+        # 방문 순서: greedy-trap에서는 n0, n2, n1, n3, n5, n4, s0, s2, s1
+        v의 후보 t = release(v) .. H − h(v)를 작은 것부터 시도   # release: 놓인 선행자 + 지연
+        후보를 시도하기 전에 node 예산이 0이면 멈춘다
+        후보 하나를 시도할 때마다(자원이 맞든 안 맞든) node 하나를 센다
+        자원이 맞지 않으면 다음 후보
+        v의 후보가 다 떨어지면 앞 연산으로 되돌아가 그 연산의 다음 후보
+    해를 찾으면 → optimal(H)
+    예산 때문에 멈췄으면 → budget_exhausted(lower = H, upper = U, incumbent)
+return optimal(U)                                       # 더 짧은 H는 모두 불가능</pre>
+        <p id="passage-exact--476e65d02e39adbc" data-passage="exact">높이 h(v)는 v와 그 뒤의 경로가 끝날 때까지 필요한 시간이다. v를 H − h(v)보다 늦게 시작하는 후보는 버린다. 빈 자원이 있어도 일부러 늦게 발행하는 후보는 남겨 두므로, 이 탐색으로 delay 스케줄도 찾을 수 있다.</p>
+        <details class="impl"><summary>완료 시간 한도 하나의 탐색 비용</summary>
+        <p id="passage-exact--2dcd7c74fa776c72" data-passage="exact">연산 i의 후보 개수는 b<sub>i</sub> = max(0, H − h(i) − e(i) + 1) 이하이다. 연산 수를 n이라 하면 노드 수는 깊이별로 첫 i개 후보 수의 곱을 더한 값 이하이고, 따라서 n·Π<sub>i</sub> max(1, b<sub>i</sub>)로 제한된다. 노드마다 자원 검사에 O(|ρ<sub>i</sub>|)가 든다.</p>
+        </details>
+      </div>
+      <p id="passage-exact--a0ac4d8071d0f728" data-passage="exact">H = 6의 반박은 node 4개로 끝난다. 그림 14.3이 한 node씩 보여 준다.</p>
+      <figure class="frames diagram">
+        <div class="frame" data-caption="node 1 · 위상 순서의 첫 연산 n0의 후보는 [0, 6 − h(n0)] = [0, 0]뿐이다. n0를 cycle 0에 놓는다.">
+          <svg viewBox="0 0 640 200" role="img" aria-label="탐색 트리: 시작에서 n0를 cycle 0에 놓음">
+            <rect class="box" x="10" y="85" width="80" height="30" rx="5"/><text x="50" y="105" text-anchor="middle" font-size="13">시작</text>
+            <g class="arrow" stroke-width="1.5"><path d="M90 100 L150 100"/></g>
+            <rect x="150" y="85" width="100" height="30" rx="5" fill="var(--surface)" stroke="var(--accent)" stroke-width="2.5"/><text x="200" y="105" text-anchor="middle" font-size="13" class="mono" font-weight="700">n0@0</text>
+            <text x="200" y="135" text-anchor="middle" font-size="12" class="muted">node 1</text>
+          </svg>
+        </div>
+        <div class="frame" data-caption="node 2 · n2의 후보는 [0, 6 − 5] = [0, 1]. cycle 0은 ADD를 n0가 쓰고 있어 실패한다.">
+          <svg viewBox="0 0 640 200" role="img" aria-label="탐색 트리: n2를 cycle 0에 놓으려다 ADD 충돌로 실패">
+            <rect class="box" x="10" y="85" width="80" height="30" rx="5"/><text x="50" y="105" text-anchor="middle" font-size="13">시작</text>
+            <g class="arrow" stroke-width="1.5"><path d="M90 100 L150 100"/><path d="M250 95 L310 50"/></g>
+            <rect class="box" x="150" y="85" width="100" height="30" rx="5"/><text x="200" y="105" text-anchor="middle" font-size="13" class="mono">n0@0</text>
+            <rect x="310" y="30" width="100" height="30" rx="5" fill="var(--surface)" stroke="var(--bad)" stroke-width="2.5"/><text x="360" y="50" text-anchor="middle" font-size="13" class="mono" font-weight="700">n2@0</text>
+            <text x="420" y="50" font-size="12" style="fill:var(--bad)">✗ ADD: n0와 충돌</text>
+            <text x="360" y="78" text-anchor="middle" font-size="12" class="muted">node 2</text>
+          </svg>
+        </div>
+        <div class="frame" data-caption="node 3 · n2를 cycle 1에 놓는다. ADD는 cycle 1에 비어 있다.">
+          <svg viewBox="0 0 640 200" role="img" aria-label="탐색 트리: n2를 cycle 1에 놓음">
+            <rect class="box" x="10" y="85" width="80" height="30" rx="5"/><text x="50" y="105" text-anchor="middle" font-size="13">시작</text>
+            <g class="arrow" stroke-width="1.5"><path d="M90 100 L150 100"/><path d="M250 95 L310 50"/><path d="M250 105 L310 150"/></g>
+            <rect class="box" x="150" y="85" width="100" height="30" rx="5"/><text x="200" y="105" text-anchor="middle" font-size="13" class="mono">n0@0</text>
+            <rect class="box" x="310" y="30" width="100" height="30" rx="5"/><text x="360" y="50" text-anchor="middle" font-size="13" class="mono muted">n2@0 ✗</text>
+            <rect x="310" y="135" width="100" height="30" rx="5" fill="var(--surface)" stroke="var(--accent)" stroke-width="2.5"/><text x="360" y="155" text-anchor="middle" font-size="13" class="mono" font-weight="700">n2@1</text>
+            <text x="360" y="183" text-anchor="middle" font-size="12" class="muted">node 3</text>
+          </svg>
+        </div>
+        <div class="frame" data-caption="node 4 · n1의 후보는 [release 1, 6 − 5] = [1, 1]. cycle 1의 ADD는 n2가 쓰고 있어 실패한다. n1, n2, n0에 남은 후보가 없으므로 H = 6은 불가능하다.">
+          <svg viewBox="0 0 640 200" role="img" aria-label="탐색 트리: n1을 cycle 1에 놓으려다 ADD 충돌로 실패하고 H 6은 불가능">
+            <rect class="box" x="10" y="85" width="80" height="30" rx="5"/><text x="50" y="105" text-anchor="middle" font-size="13">시작</text>
+            <g class="arrow" stroke-width="1.5"><path d="M90 100 L150 100"/><path d="M250 95 L310 50"/><path d="M250 105 L310 150"/><path d="M410 150 L470 150"/></g>
+            <rect class="box" x="150" y="85" width="100" height="30" rx="5"/><text x="200" y="105" text-anchor="middle" font-size="13" class="mono">n0@0</text>
+            <rect class="box" x="310" y="30" width="100" height="30" rx="5"/><text x="360" y="50" text-anchor="middle" font-size="13" class="mono muted">n2@0 ✗</text>
+            <rect class="box" x="310" y="135" width="100" height="30" rx="5"/><text x="360" y="155" text-anchor="middle" font-size="13" class="mono">n2@1</text>
+            <rect x="470" y="135" width="100" height="30" rx="5" fill="var(--surface)" stroke="var(--bad)" stroke-width="2.5"/><text x="520" y="155" text-anchor="middle" font-size="13" class="mono" font-weight="700">n1@1</text>
+            <text x="470" y="183" font-size="12" style="fill:var(--bad)">✗ ADD: n2와 충돌</text>
+            <text x="470" y="30" font-size="13" font-weight="700">H = 6 불가능 (node 4개)</text>
+          </svg>
+        </div>
+        <figcaption id="passage-exact--aeb1c66850b85b07" data-passage="exact">그림 14.3 greedy-trap에서 H = 6을 반박하는 탐색. 후보 범위가 높이로 이미 좁혀져 있어 node 4개 만에 끝난다. 성질 14.2의 LB<sub>ADD</sub> = 7과 같은 사실이다.</figcaption>
+      </figure>
+      <p id="passage-exact--939bf7d424a4f113" data-passage="exact">H = 7에서는 node 27개 뒤에 해가 나온다. 합계 31개이고, 찾은 스케줄은 cycle 0부터 {n2}, {n0, n3}, {n1, n5}, {n4}, {s0}, {s2}, {s1}이다. 하한과 상한이 모두 7이므로 상태는 optimal이다. 이 해에서 n2는 n0보다 먼저 발행된다. 높이를 우선순위로 쓰는 list scheduler는 cycle 0에 높이 6인 n0를 먼저 골랐고, 그 한 번의 선택이 1 cycle을 잃게 했다(5장 성질 5.5(나)).</p>
+      <p id="passage-exact--0b972341df9ba885" data-passage="exact">탐색 예산이 바닥나면 지금까지 검사에 통과한 해(incumbent)와 증명한 하한을 돌려준다. 보고된 하한은 현재 탐색 중인 완료 시간 한도(horizon) H다. 그보다 작은 H는 공식 하한 아래에 있거나 앞선 탐색에서 불가능하다고 판정된 값이다.</p>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 14.3 greedy-trap의 node 예산과 결과</caption>
+        <thead><tr><th class="num">예산</th><th>상태</th><th class="num">lower</th><th class="num">upper</th><th class="num">간격</th><th>읽는 법</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-exact--5feceb66ffc86f38" data-passage="exact" class="num">0</td><td data-passage="exact">budget_exhausted</td><td data-passage="exact" class="num">6</td><td data-passage="exact" class="num">8</td><td data-passage="exact" class="num">25%</td><td id="passage-exact--0db580682422b0f0" data-passage="exact">탐색 전. 하한은 공식, 해는 list.</td></tr>
+          <tr><td id="passage-exact--4e07408562bedb8b" data-passage="exact" class="num">3</td><td data-passage="exact">budget_exhausted</td><td data-passage="exact" class="num">6</td><td data-passage="exact" class="num">8</td><td data-passage="exact" class="num">25%</td><td id="passage-exact--2e916750a81e5e24" data-passage="exact">H = 6을 반박하던 중에 멈춤.</td></tr>
+          <tr><td id="passage-exact--4b227777d4dd1fc6" data-passage="exact" class="num">4</td><td data-passage="exact">budget_exhausted</td><td data-passage="exact" class="num">7</td><td data-passage="exact" class="num">8</td><td data-passage="exact" class="num">12.5%</td><td id="passage-exact--1c02a03358106945" data-passage="exact">H = 6 반박 완료, H = 7을 시작하자마자 멈춤.</td></tr>
+          <tr><td id="passage-exact--624b60c58c9d8bfb" data-passage="exact" class="num">30</td><td data-passage="exact">budget_exhausted</td><td data-passage="exact" class="num">7</td><td data-passage="exact" class="num">8</td><td data-passage="exact" class="num">12.5%</td><td id="passage-exact--9613b69c5e527cf4" data-passage="exact">H = 7의 해를 찾기 1 node 전.</td></tr>
+          <tr><td id="passage-exact--eb1e33e8a81b697b" data-passage="exact" class="num">31</td><td id="passage-exact--9a714950f9841458" data-passage="exact">optimal</td><td data-passage="exact" class="num">7</td><td data-passage="exact" class="num">7</td><td id="passage-exact--d9a847a1a79ab448" data-passage="exact" class="num">0%</td><td id="passage-exact--1ed2db3347429410" data-passage="exact">H = 7의 해를 찾음.</td></tr>
+        </tbody>
+      </table></div>
+      <p id="passage-exact--43ad96c952b21765" data-passage="exact">탐색이 내놓는 것은 스케줄과, 그 스케줄에 대한 주장이다. 주장의 종류를 섞으면 보고서가 틀린다.</p>
+      <div id="passage-exact--6fc6d08be883ba8d" data-passage="exact" class="def"><span class="head">정의 14.8 (탐색 결과의 상태)</span>
+        <p id="passage-exact--75c2efa00450e7c4" data-passage="exact">탐색 전체에서 <strong>optimal</strong>은 해와 같은 하한까지 증명한 경우다. <strong>feasible</strong>은 해를 가지고 있고 최적값의 범위가 아직 [lower, upper]인 경우다.</p>
+        <p id="passage-exact--8ec9ed5a561cac65" data-passage="exact">한도 H 하나를 검사할 때 <strong>infeasible</strong>은 그 한도에 해가 없다는 증명을 얻은 경우다. <strong>unknown</strong>은 그 한도에서 해도 불가능 증명도 얻지 못한 경우다.</p>
+      </div>
+      <p id="passage-exact--9f59a8cff783855b" data-passage="exact">예산 안에 H의 해를 못 찾았더라도 기존 해와 하한은 남을 수 있다. 표 14.3의 budget_exhausted가 이 경우로, 탐색 전체로는 feasible이고 검사하던 한도 H로는 unknown이다. 단순히 휴리스틱이 배치에 실패했거나 solver가 도중에 멈췄다면 해당 한도의 상태는 unknown이다. 후보 순서와 개수 예산을 고정하면 같은 모델에서 같은 노드까지 탐색한다. 시계 시간으로 끊으면 기계 부하에 따라 도달하는 노드가 달라질 수 있다.</p>
+      <p id="passage-exact--3e7565e48296019e" data-passage="exact">정의 14.8의 optimal은 완료 시간 U인 합법 스케줄이 있다는 것과 그보다 짧은 합법 스케줄이 없다는 것을 함께 주장한다. 앞의 것은 그 스케줄을 알고리즘 14.1로 다시 검사하고 T(σ)를 계산해 확인할 수 있어 탐색기를 믿지 않아도 되지만(성질 14.1), 뒤의 것에는 검사기에 넣을 스케줄이 없어 탐색기의 구현이 신뢰 기반(정의 14.2)에 남는다. 예를 들어 h(n0)를 6 대신 7로 계산하는 탐색기는 H = 7에서 n0의 후보를 [0, 7 − 7] = [0, 0]으로 좁히고, 그러면 n2는 cycle 0의 ADD를 쓸 수 없어 완료 시간이 8 이상이다(5장 성질 5.5). 그래서 이 탐색기는 H = 7을 infeasible로 판정하고, 알고리즘 14.1을 통과하는 list의 8 cycle 해를 optimal로 내놓는다. 탐색기를 믿지 않고 optimal을 확인하려면 탐색과 따로 증명한 하한이 U와 같아야 하는데, 성질 14.2의 LB<sub>ADD</sub> = 7은 올바른 탐색기의 7과 같고 이 탐색기의 8과는 다르다.</p>
+      <p id="passage-exact--a0a7fcaa924e2c53" data-passage="exact">하한이 약하면 그 대가를 탐색이 치른다. greedy-trap에서는 약한 하한 6의 비용이 node 4개라 작다. 곱셈기의 점유를 3으로 바꾸면 list는 12, 자원 하한은 MUL 수요 3·3 = 9, 탐색 결과는 11이고 node 2712개가 든다. horizon별로 나누면 H = 9 반박에 467개, H = 10 반박에 1328개, H = 11에서 해를 찾는 데 917개다. LB<sub>MUL</sub> = 1 + 2·3 + 4 = 11로 시작하면 앞의 두 horizon을 건너뛰어 node의 약 3분의 2가 사라진다.</p>
+
+
+      <h3 data-passage="ilp" id="ilp"><span class="sec">14.5.1</span>time-indexed 정수 계획</h3>
+      <p id="passage-ilp--350725c8be0e83f4" data-passage="ilp">ADD 유닛 하나를 공유하는 연산 i와 j를 cycle 2에 함께 둘 수 없다. 정수 계획에서는 “i를 cycle 2에 발행한다”를 0-1 변수 x<sub>i,2</sub>로 적고, 이 충돌을 x<sub>i,2</sub> + x<sub>j,2</sub> ≤ 1로 막는다. 다른 의존과 자원 예약도 같은 변수의 제약으로 옮긴다.</p>
+      <details class="aside">
+        <summary>time-indexed 정수 계획의 제약과 예제</summary>
+      <div id="passage-ilp--a41a2fdb426b65ff" data-passage="ilp" class="def"><span class="head">정의 14.9 (time-indexed 0-1 formulation)</span>
+        <p id="passage-ilp--f588ad5baac2bfd1" data-passage="ilp">연산 i와 cycle t마다 0-1 변수 x<sub>i,t</sub>를 두고, x<sub>i,t</sub> = 1을 "i를 cycle t에 발행한다"로 읽는다. 발행 cycle은 σ(i) = Σ<sub>t</sub> t·x<sub>i,t</sub>다. 각 i에 허용하는 cycle의 집합(창) W<sub>i</sub> = [e(i), H − h(i)]를 두고, 변수는 t ∈ W<sub>i</sub>인 x<sub>i,t</sub>만 두며 그 밖의 x<sub>i,t</sub>는 0으로 읽는다. 다음을 만족하는 해를 찾는다.</p>
+        <div id="passage-ilp--cf5531e6a9c950ab" data-passage="ilp" class="math">(1) 배정   Σ_{t∈W_i} x_{i,t} = 1                                  모든 연산 i
+(2) 의존   Σ_t t·x_{j,t} − Σ_t t·x_{i,t} ≥ ℓ(i, j)                 모든 edge (i, j)
+(3) 자원   Σ_i Σ_k ρ_i(r, k)·x_{i,τ−k} ≤ c(r)                     모든 자원 r, 정수 cycle τ ∈ [0, H − 1]</div>
+      </div>
+      <p id="passage-ilp--c25b504d04c6e032" data-passage="ilp">(3)이 예약표를 그대로 옮긴 것이다. 연산 i가 자원 r을 발행 기준 offset k에 쓰면, cycle τ의 사용량에는 τ − k에 발행된 i가 기여한다. 곱셈의 점유가 3이면 한 cycle의 MUL 제약에 x<sub>i,τ</sub>, x<sub>i,τ−1</sub>, x<sub>i,τ−2</sub>가 함께 들어간다.</p>
+      <div id="passage-ilp--f3b445cee247c46c" data-passage="ilp" class="example"><span class="head">예제 14.4 (greedy-trap의 정수 계획 크기)</span>
+        <p id="passage-ilp--4a7bf355f2031c98" data-passage="ilp">H = 7에서 창은 n0 [0, 1], n2 [0, 2], n1 [1, 2], n3 [1, 3], n5 [1, 3], n4 [2, 3], s0 [4, 6], s2 [4, 6], s1 [5, 6]이다. 변수는 2 + 3 + 2 + 3 + 3 + 2 + 3 + 3 + 2 = 23개다. 모든 연산에 t = 0…6을 주었다면 9 × 7 = 63개였다. 제약은 배정 9개, 의존 9개(edge 수), 그리고 둘 이상의 연산의 창이 겹쳐 실제로 묶이는 자원 행 9개(ADD는 cycle 0–2, MUL은 1–3, ST는 4–6)로 27개다. 예컨대 ADD의 cycle 1 행은 x<sub>n0,1</sub> + x<sub>n2,1</sub> + x<sub>n1,1</sub> ≤ 1이다. bank1 행은 ST 행과 같고, issue 폭 4는 한 cycle에 많아야 세 유닛만 쓰이므로 저절로 만족된다.</p>
+        <p id="passage-ilp--e1dd94e6be86b84c" data-passage="ilp">H = 6에서는 창이 n0 [0, 0], n1 [1, 1]이 되어 x<sub>n0,0</sub> = x<sub>n1,1</sub> = 1이 강제된다. ADD 행 x<sub>n0,0</sub> + x<sub>n2,0</sub> ≤ 1과 x<sub>n2,1</sub> + x<sub>n1,1</sub> ≤ 1에서 x<sub>n2,0</sub> = x<sub>n2,1</sub> = 0이 되고, n2의 배정 x<sub>n2,0</sub> + x<sub>n2,1</sub> = 1과 모순이다. 정수 조건을 풀어 둔 LP 완화만으로도 불가능이 나온다. 성질 14.2, 그림 14.3의 node 4개, 이 모순은 같은 사실을 세 가지 방식으로 보인 것이다.</p>
+      </div>
+      <p id="passage-ilp--57771634dd6da40a" data-passage="ilp">(2)를 쓰는 방법은 하나가 아니다. 위의 형태는 시작 시각의 가중합끼리 비교하므로, LP 완화에서 x가 분수일 때 약하다. 대신 모든 t에 대해 Σ<sub>s≤t</sub> x<sub>j,s</sub> ≤ Σ<sub>s≤t−ℓ</sub> x<sub>i,s</sub>를 쓰면 "j가 t까지 시작했다면 i는 t − ℓ까지 시작했어야 한다"를 cycle마다 강제한다. 이 제약들을 t에 대해 모두 더하면 위의 가중합 형태가 나오므로, 제약은 늘지만 LP 완화는 같거나 더 좁아진다.</p>
+      <p id="passage-ilp--e5dc726e6b50aee3" data-passage="ilp">예제 14.4의 H = 7 창에서 edge n2 → n3(ℓ = 1)의 제약 하나를 두 형태로 비교한다. 분수 값 x<sub>n2,0</sub> = x<sub>n2,2</sub> = 1/2, x<sub>n3,2</sub> = 1(n2, n3의 나머지 변수는 0)을 넣으면, 가중합 형태는 σ(n2) = 0·1/2 + 2·1/2 = 1만 보므로 σ(n3) − σ(n2) = 2 − 1 = 1 ≥ 1로 만족된다. cycle마다 쓰는 형태에서는 t = 2의 제약 Σ<sub>s≤2</sub> x<sub>n3,s</sub> ≤ Σ<sub>s≤1</sub> x<sub>n2,s</sub>의 좌변 1이 우변 1/2보다 커서 이 값이 허용되지 않는다.</p>
+      <p id="passage-ilp--152fb1eb6616bbab" data-passage="ilp">어떤 formulation을 고르느냐가 solver 시간을 크게 바꾸며, Wilken 외가 공을 들인 부분도 이것이다. 그들은 basic block 스케줄을 정수 계획법으로 풀며 최적성을 보존하는 DAG 변환으로 그래프를 먼저 단순화하고, 변수와 제약을 줄인 formulation과 적응적으로 더하는 제약(cut)을 썼다. GCC 안에 구현해 SPEC95 부동소수 벤치마크의 모든 basic block을, 1000개 명령짜리 블록까지 포함해 최적으로 스케줄했고, 전체 컴파일 시간은 14% 늘었다고 보고했다<cite data-ref="wilken2000" data-loc="초록"></cite>. van Beek과 Wilken은 같은 벤치마크를 CP로 풀어 비교했다. 그 비교의 기계는 지연이 임의인 단일 발행(single-issue) 기계이고, 7402개 블록 전체를 최적으로 스케줄하는 데 정수 계획법은 98초, CP는 5초 미만이 걸렸다<cite data-ref="vanbeek2001" data-loc="초록"></cite>(모두 저자 보고). 단일 발행 기계의 결과를 slot과 유닛이 여럿인 VLIW에 그대로 옮기면 안 된다.</p>
+      </details>
+
+      <h3 data-passage="cp-sat" id="cp-sat"><span class="sec">14.5.2</span>CP와 SAT/SMT</h3>
+      <p id="passage-cp-sat--e24cb031d9c758b3" data-passage="cp-sat">같은 ADD 충돌을 발행 시각으로 표현할 수도 있다. 제약 프로그래밍(constraint programming, CP)은 연산마다 시작 cycle 변수와 자원 점유 구간을 둔다. SAT는 두 발행을 동시에 선택할 수 없다는 논리식으로, SMT는 시작 시각과 점유 구간을 정수 제약으로 적을 수 있다.</p>
+      <details class="aside">
+        <summary>CP·SAT·SMT의 제약과 예제</summary>
+        <p id="passage-cp-sat--f8655b097c1441d5" data-passage="cp-sat">용량 1인 자원에는 점유 구간이 서로 겹치지 않는다는 disjunctive 제약을 쓴다. 용량이 더 큰 자원에는 각 cycle의 수요 합이 용량을 넘지 않는다는 cumulative 제약을 쓴다.</p>
+      <div id="passage-cp-sat--356b503703bd6586" data-passage="cp-sat" class="math">t_n0 ∈ [0,1]  t_n2 ∈ [0,2]  t_n1 ∈ [1,2]  …          # H = 7의 창
+t_n1 ≥ t_n0 + 1,  t_n4 ≥ t_n1 + 1,  t_s1 ≥ t_n4 + 3,  …   # edge 9개
+disjunctive({n0, n1, n2}, 점유 1)                         # ADD
+disjunctive({n3, n4, n5}, 점유 1)                         # MUL (점유 3이면 3)
+disjunctive({s0, s1, s2}, 점유 1)                         # ST, bank1
+cumulative(모든 연산, 수요 1, 점유 1, 용량 4)               # issue 폭</div>
+      <p id="passage-cp-sat--31e487a6a12fc6df" data-passage="cp-sat">점유가 길어져도 변수 수는 그대로이고 disjunctive의 길이만 바뀐다. CP solver는 탐색 전에 전파(propagation)로 창을 줄인다. H = 6이면 t<sub>n0</sub> = 0, t<sub>n1</sub> = 1이 정해지고, ADD의 disjunctive가 t<sub>n2</sub>에서 0과 1을 지워 창이 비므로 탐색 없이 실패한다.</p>
+      <p id="passage-cp-sat--811b703e1dfa5d57" data-passage="cp-sat">SAT로 쓸 때는 x<sub>i,t</sub>를 Boolean으로 둔다. 배정은 "적어도 하나" 절과 쌍마다 "둘 다는 아님" 절로, 의존은 x<sub>j,t</sub> → (x<sub>i,0</sub> ∨ … ∨ x<sub>i,t−ℓ</sub>) 절로, 용량 1 자원은 두 연산 a, b가 그 자원을 같은 cycle에 쓰게 되는 발행 cycle 쌍 (t, t′)마다 ¬(x<sub>a,t</sub> ∧ x<sub>b,t′</sub>) 절로, issue 폭 4는 at-most-4 제약으로 쓴다. greedy-trap처럼 점유가 1이고 offset이 같으면 그런 쌍은 t = t′뿐이다. SMT의 정수 차분 논리를 쓰면 시작 시각을 정수로 두고 t<sub>j</sub> − t<sub>i</sub> ≥ ℓ를 그대로 쓰며, 자원 충돌은 (t<sub>a</sub> + d ≤ t<sub>b</sub>) ∨ (t<sub>b</sub> + d ≤ t<sub>a</sub>) 같은 논리합으로 쓴다. 표 14.4는 네 언어를 비교한 것이다.</p>
+      </details>
+
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 14.4 같은 스케줄 문제의 네 가지 표현</caption>
+        <thead><tr><th>언어</th><th>변수</th><th>자원 제약</th><th>불가능 증명이 나오는 방식</th><th>점유가 길어지면</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-cp-sat--c61aed416dee3db8" data-passage="cp-sat">time-indexed 정수 계획</td><td id="passage-cp-sat--517fac9bac2a2c36" data-passage="cp-sat">x<sub>i,t</sub> ∈ {0, 1}</td><td id="passage-cp-sat--3723a7b4006fb9be" data-passage="cp-sat">cycle별 합 ≤ 용량</td><td id="passage-cp-sat--aa73c1e49c98b9b9" data-passage="cp-sat">LP 완화의 bound, branch-and-bound</td><td id="passage-cp-sat--50520a84b7a3aa18" data-passage="cp-sat">행마다 항이 는다</td></tr>
+          <tr><td id="passage-cp-sat--e4918de4024a9f13" data-passage="cp-sat">CP</td><td data-passage="cp-sat">t<sub>i</sub> 정수</td><td id="passage-cp-sat--1bbd1c9ed77bb6c6" data-passage="cp-sat">disjunctive, cumulative</td><td id="passage-cp-sat--a0d8b5357484498b" data-passage="cp-sat">전파와 탐색이 모든 가지를 닫음</td><td id="passage-cp-sat--59c2a3bcfb93bf0c" data-passage="cp-sat">점유 길이만 바뀐다</td></tr>
+          <tr><td id="passage-cp-sat--f541ab1317c95070" data-passage="cp-sat">SAT</td><td id="passage-cp-sat--8acedf049242cae3" data-passage="cp-sat">x<sub>i,t</sub> Boolean</td><td id="passage-cp-sat--22b900a95af1cb0e" data-passage="cp-sat">절, cardinality 제약</td><td data-passage="cp-sat">unsat 판정</td><td id="passage-cp-sat--6b2483fc724946e7" data-passage="cp-sat">쌍 절이 는다</td></tr>
+          <tr><td id="passage-cp-sat--a77ee7882b205deb" data-passage="cp-sat">SMT(차분 논리)</td><td data-passage="cp-sat">t<sub>i</sub> 정수</td><td id="passage-cp-sat--d42b3cc893b01d58" data-passage="cp-sat">쌍별 논리합</td><td data-passage="cp-sat">unsat 판정</td><td id="passage-cp-sat--7ed74f22469e0ed8" data-passage="cp-sat">상수 d만 바뀐다</td></tr>
+        </tbody>
+      </table></div>
+      <p id="passage-cp-sat--2ca4e9a22964217e" data-passage="cp-sat">modulo 스케줄링에서는 시각 대신 (stage, modulo cycle) 쌍으로 색인한다. 자원 제약은 같은 modulo cycle을 쓰는 연산들의 합이 되어 6장의 MRT를 그대로 옮긴 모양이 된다.</p>
+      <div class="widget" data-widget="greedy" data-tab="exact"></div>
+      <div id="passage-cp-sat--b3dbcce42baeedd4" data-passage="cp-sat" class="practice"><span class="head">실습 14.1</span>
+        <p id="passage-cp-sat--d08fe6ffed513a9e" data-passage="cp-sat">위젯은 <strong>완전 탐색</strong> 탭으로 열린다. <strong>탐색 예산</strong>을 0으로 두면 예산 소진, 하한 6, list 8이 나와야 한다. 예산을 31 이상으로 올리면 완료 시간 한도 6이 불가능, 7이 발견으로 표시되고 노드는 31(4 + 27)이다. 예산을 1씩 올려 가며 lower가 6에서 7로 바뀌는 지점을 찾고 표 14.3과 맞춰 보라.</p>
+      </div>
+      <div id="passage-cp-sat--412d2bab710d3586" data-passage="cp-sat" class="practice"><span class="head">연습 문제 14.5</span>
+        <p id="passage-cp-sat--96f04e745721b220" data-passage="cp-sat">H = 8에서 greedy-trap의 창을 쓰면 정수 계획의 변수는 몇 개인가? 변수가 늘면 탐색이 꼭 어려워지는가?</p>
+      </div>
+
+
+      <h2 data-passage="gap" id="gap"><span class="sec">14.6</span>검사기의 허점: 구간 겹침과 값 수명</h2>
+      <p id="passage-gap--2c06018aeb647e33" data-passage="gap">이 절은 12–13장의 타일 작업 그래프와 완료 토큰을 전제한다. L<sub>0</sub>가 [0, 4)에 타일 0을 쓰고, L<sub>1</sub>이 [4, 8)에 같은 버퍼를 타일 1로 채운다. T<sub>0</sub>는 [8, 14)에 타일 0의 값을 읽어야 하지만 그 자리에 남아 있는 값은 타일 1이다. 세 작업의 실행 구간은 겹치지 않는다.</p>
+      <div id="passage-gap--05afc404fd50368d" data-passage="gap" class="example"><span class="head">예제 14.5 (구간 검사를 통과하는 덮어쓰기)</span>
+        <p id="passage-gap--c3778a4e3eebed8e" data-passage="gap">타일 2개, 버퍼 1개, 재사용 의존 없음으로 작업 그래프를 만들고 타임라인을 손으로 정한다. L<sub>0</sub> [0, 4)가 x0에 타일 0을 쓰고, L<sub>1</sub> [4, 8)이 x0에 타일 1을 쓰고, T<sub>0</sub> [8, 14)가 x0에서 타일 0을 읽으려 한다. 나머지는 V<sub>0</sub> [14, 16), S<sub>0</sub> [16, 19), T<sub>1</sub> [19, 25), V<sub>1</sub> [25, 27), S<sub>1</sub> [27, 30)이다.</p>
+        <p id="passage-gap--694d082296ad105f" data-passage="gap">토큰·엔진·구간 겹침 검사는 통과한다. T<sub>0</sub>는 L<sub>0</sub>(4에 완료)를, T<sub>1</sub>은 L<sub>1</sub>(8에 완료)을 기다리고 둘 다 그 뒤에 시작한다. L<sub>0</sub>와 L<sub>1</sub>은 LOAD 엔진에서 연달아 실행된다. L<sub>1</sub> [4, 8)과 T<sub>0</sub> [8, 14)는 반열린 구간이라 겹치지 않는다. 수치 실행은 거부한다. cycle 8에 L<sub>1</sub>의 완료가 먼저 반영되어 x0에는 타일 1이 있고, 같은 cycle에 시작한 T<sub>0</sub>가 tag가 다른 값을 만나 "T0: stale/unavailable tile in x0"를 낸다.</p>
+      </div>
+      <figure class="diagram">
+        <svg viewBox="0 0 640 210" role="img" aria-label="gap 시나리오의 처음 16 cycle. L0, L1, T0의 실행 구간은 겹치지 않지만 타일 0 값의 수명 0부터 14 안에 L1의 쓰기 4부터 8이 들어 있다">
+          <g font-size="12" class="mono muted">
+            <text x="110" y="20" text-anchor="middle">0</text><text x="230" y="20" text-anchor="middle">4</text><text x="350" y="20" text-anchor="middle">8</text>
+            <text x="470" y="20" text-anchor="middle">12</text><text x="530" y="20" text-anchor="middle">14</text><text x="590" y="20" text-anchor="middle">16</text>
+          </g>
+          <g class="grid"><line x1="110" y1="26" x2="110" y2="196"/><line x1="230" y1="26" x2="230" y2="196"/><line x1="350" y1="26" x2="350" y2="196"/><line x1="470" y1="26" x2="470" y2="196"/><line x1="530" y1="26" x2="530" y2="196"/><line x1="590" y1="26" x2="590" y2="196"/></g>
+          <g font-size="13" font-weight="600"><text x="8" y="50">LOAD</text><text x="8" y="92">TENSOR</text><text x="8" y="134">VECTOR</text><text x="8" y="178">x0 값</text></g>
+          <rect x="110" y="34" width="120" height="24" rx="4" fill="var(--c-dma)"/><text x="170" y="51" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">L0 → x0</text>
+          <rect x="230" y="34" width="120" height="24" rx="4" fill="var(--c-dma)" opacity=".75"/><text x="290" y="51" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">L1 → x0</text>
+          <rect x="350" y="76" width="180" height="24" rx="4" fill="var(--c-ten)"/><text x="440" y="93" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">T0 ← x0</text>
+          <rect x="530" y="118" width="60" height="24" rx="4" fill="var(--c-vec)"/><text x="560" y="135" text-anchor="middle" font-size="13" font-weight="700" style="fill:#fff">V0</text>
+          <rect x="110" y="162" width="420" height="24" rx="4" fill="none" stroke="var(--ink-2)" stroke-width="1.5"/>
+          <rect x="230" y="162" width="120" height="24" fill="var(--c-hl)" opacity=".8"/>
+          <text x="170" y="179" text-anchor="middle" font-size="12">타일 0</text><text x="290" y="179" text-anchor="middle" font-size="12" font-weight="700">L1이 덮어씀</text><text x="440" y="179" text-anchor="middle" font-size="12">타일 0 (T0가 읽으려 함)</text>
+        </svg>
+        <figcaption id="passage-gap--cdb7eb9fe61e8a93" data-passage="gap">그림 14.4 gap 시나리오의 처음 16 cycle. L<sub>0</sub>, L<sub>1</sub>, T<sub>0</sub>의 실행 구간은 서로 겹치지 않는다. 맨 아래 줄은 타일 0 값의 수명, 곧 L<sub>0</sub>가 쓰기 시작한 0부터 T<sub>0</sub>가 읽기를 마치는 14까지다. L<sub>1</sub>의 쓰기 [4, 8)이 그 안에 들어 있다.</figcaption>
+      </figure>
+      <p id="passage-gap--14a30dbcd9cc8187" data-passage="gap">구간 겹침 검사가 묻는 것은 "두 접근이 같은 시각에 일어나는가"다. 물어야 하는 것은 "어떤 값이 쓰인 순간부터 마지막으로 읽히는 순간까지, 다른 누가 그 자리에 쓰는가"다. 7장의 레지스터 할당 검사는 처음부터 둘째 질문을 물었다. 버퍼에 대해서도 같은 질문을 정의한다.</p>
+      <div id="passage-gap--2a37d041f56253d0" data-passage="gap" class="def"><span class="head">정의 14.10 (버퍼 값의 버전과 수명)</span>
+        <p id="passage-gap--c4ccb1ca296cfc4d" data-passage="gap">버퍼 b에 쓰는 작업 w가 만든 값을 버전 (w, b)라 하고, 그 값을 읽는 작업들의 집합을 readers(w, b)라 한다. 각 읽기 (r, b)가 받을 값의 생산자는 원래 프로그램에서 정한다. 직접 데이터 준비 edge로 알 수 있으면 그 edge를 사용한다. 초기값도 검사할 때는 별도의 초기 버전으로 표현한다. 순서만 강제하는 edge는 값의 생산자를 정하는 데 쓰지 않는다. 작업 v의 실행 구간을 [start(v), end(v)) = [σ(v), σ(v) + ℓ(v))로 쓸 때, 버전의 수명은 반열린 구간 live(w, b) = [start(w), max(end(w), max<sub>r∈readers(w,b)</sub> end(r)))이다.</p>
+      </div>
+      <p id="passage-gap--15d8ddeefd7ccf5c" data-passage="gap">시작은 쓰기가 끝나는 시각이 아니라 시작하는 시각이다. DMA처럼 작업 내내 조금씩 쓰는 생산자가 있기 때문이며, 7장의 발행 계약(발행 cycle부터)과 같은 선택이다. 끝은 reader의 끝이다. reader가 작업 내내 읽을 수 있다고 보는 12장의 보수적 reader 구간(정의 12.7)과 맞춘 것이다.</p>
+      <div id="passage-gap--77bde2581e332e27" data-passage="gap" class="algo"><span class="head">알고리즘 14.3 (값 수명 검사)</span>
+<pre id="passage-gap--e9f56f57f98c10f1" data-passage="gap">입력: 작업과 버퍼 접근, 원래 프로그램이 정한 생산자 producer(r, b), 타임라인
+1. 버전 만들기: b에 쓰는 작업 w마다 readers(w, b)를 빈 집합으로 둔다.
+   초기값을 검사한다면 버퍼별 초기 버전도 추가한다.
+   각 읽기 (r, b)의 producer(r, b)가 b의 버전 w 하나를 지정하는지 확인한다.
+   readers(w, b)에 r을 넣는다.
+2. 수명 계산: 각 버전 (w, b)에 대해 live(w, b)를 구한다. reader가 없으면 w의 실행 구간이다. 초기 버전은 실행 진입부터 마지막 읽기 완료까지다.
+3. 다른 쓰기 거부: w가 아니면서 b에 쓰는 작업 u의 실행 구간이 live(w, b)와 겹치면 거부한다.
+   단 u ∈ readers(w, b)이고(제자리 갱신) 다른 reader가 모두 start(u) 이전에 끝났으면
+   허용한다. 곧 u가 그 값의 마지막 reader여야 한다.</pre>
+        <p id="passage-gap--e236d5b9bdc222d0" data-passage="gap">버전 수는 작업과 버퍼 접근의 수 A에 비례하므로 단계 3은 O(A · |작업|)이다. 단계 3의 예외는 제자리 갱신을 위한 것이다. 타일 그래프에서 V는 y를 읽고 같은 y에 새 값을 쓴다(rw). V는 T가 쓴 값의 유일한 reader이므로 예외에 해당하고, 동시에 새 버전의 writer가 된다. 예외를 "reader이기만 하면 허용"으로 넓히면, 다른 reader가 아직 읽는 동안 제자리 갱신이 값을 덮어쓰는 경우를 놓친다. 이 장의 타일 그래프에는 버전마다 reader가 하나뿐이라 두 규칙의 결과가 같지만, 일반 그래프에서는 다르다.</p>
+      </div>
+      <p id="passage-gap--05428b2f031ef565" data-passage="gap">gap 타임라인에서는 live(L<sub>0</sub>, x0) = [0, 14)이고 x0에 쓰는 다른 작업 L<sub>1</sub>의 [4, 8)이 그 안에 있으므로 거부된다. 재사용 의존을 뺀 12장의 정적 계획도 live(L<sub>0</sub>, x0) = [0, 10) 안의 L<sub>2</sub> [8, 12) 때문에 거부된다.</p>
+      <p id="passage-gap--59edcd785a67ffdb" data-passage="gap">먼저 완료 토큰으로 생산자의 값이 보인 뒤에 읽는지 확인한다. 그다음 알고리즘 14.3으로 그 값이 마지막 읽기까지 남아 있는지 확인한다. 두 검사는 원래 프로그램에서 정한 생산자와 가시성 규칙을 전제로 한다. 표 14.5에서 두 접근이 동시에 일어나는 경우와 그 사이에 값이 사라지는 경우를 비교한다.</p>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 14.5 구간 겹침 검사와 값 수명 검사(알고리즘 14.3)</caption>
+        <thead><tr><th>타임라인</th><th class="num">시간표 길이</th><th>구간 겹침 검사</th><th>값 수명 검사</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-gap--8355214a9cab5da4" data-passage="gap">기본(정적 계획)</td><td data-passage="gap" class="num">45</td><td data-passage="gap">통과</td><td data-passage="gap">통과</td></tr>
+          <tr><td id="passage-gap--f8fd6a2220bf81a9" data-passage="gap">공유 DMA</td><td id="passage-gap--0e17daca5f3e175f" data-passage="gap" class="num">49</td><td data-passage="gap">통과</td><td data-passage="gap">통과</td></tr>
+          <tr><td id="passage-gap--7a3feb4b944d9c6f" data-passage="gap">버퍼 1개</td><td id="passage-gap--ff5a1ae012afa5d4" data-passage="gap" class="num">70</td><td data-passage="gap">통과</td><td data-passage="gap">통과</td></tr>
+          <tr><td id="passage-gap--3c4475cf5c075959" data-passage="gap">버퍼 3개</td><td data-passage="gap" class="num">45</td><td data-passage="gap">통과</td><td data-passage="gap">통과</td></tr>
+          <tr><td id="passage-gap--c211eedb490cf60c" data-passage="gap">토큰 실행, 표 13.1의 지연 표본</td><td id="passage-gap--a68b412c4282555f" data-passage="gap" class="num">64</td><td data-passage="gap">통과</td><td data-passage="gap">통과</td></tr>
+          <tr><td id="passage-gap--81ba717bac123049" data-passage="gap">재사용 의존 제거</td><td data-passage="gap" class="num">45</td><td id="passage-gap--c128142fbf7ca94c" data-passage="gap">거부: T0, L2 구간 겹침</td><td id="passage-gap--da4feff9ce932a57" data-passage="gap">거부: L2가 L0의 [0, 10) 안에 씀</td></tr>
+          <tr class="hl"><td id="passage-gap--c2793ba44296944c" data-passage="gap">gap(예제 14.5)</td><td id="passage-gap--624b60c58c9d8bfb" data-passage="gap" class="num">30</td><td data-passage="gap"><strong>통과</strong></td><td id="passage-gap--04f9da8551c144c6" data-passage="gap">거부: L1이 L0의 [0, 14) 안에 씀</td></tr>
+        </tbody>
+      </table></div>
+      <p id="passage-gap--346e4be40d8d7342" data-passage="gap">기본 그래프에서 이 허점이 드러나지 않은 이유는 다음 성질이 설명한다.</p>
+      <div id="passage-gap--25d8a637894e9bd9" data-passage="gap" class="prop"><span class="head">성질 14.3 (재사용 의존이 있으면 토큰 검사로 값 수명이 지켜진다)</span>
+        <p id="passage-gap--e74002f62169c6f8" data-passage="gap">12장의 타일 작업 그래프(재사용 의존 포함)에서 완료 토큰 검사를 통과하는 타임라인은 값 수명 검사도 통과한다.</p>
+        <p id="passage-gap--3413a5408fa18006" data-passage="gap" class="proof">토큰 검사를 통과하면 edge (p, q)마다 end(p) ≤ start(q)이고, 언제나 start(p) ≤ end(p)다. 증명은 이 두 부등식만 쓴다.</p>
+      <p id="passage-gap--3f2124eb8917b735" data-passage="gap">x 쪽: 버전 (L<sub>k</sub>, x)의 reader는 T<sub>k</sub>뿐이고 live = [start L<sub>k</sub>, end T<sub>k</sub>)다. 같은 버퍼에 쓰는 다른 작업은 L<sub>k±B</sub>, L<sub>k±2B</sub>, …이다. 사슬 L<sub>k</sub> → T<sub>k</sub> → L<sub>k+B</sub> → T<sub>k+B</sub> → …를 따라가면 L<sub>k+jB</sub>(j ≥ 1)는 모두 end T<sub>k</sub> 이후에 시작하고, 거꾸로 L<sub>k−B</sub>는 T<sub>k−B</sub> 전에, T<sub>k−B</sub>는 L<sub>k</sub> 전에 끝나므로 L<sub>k−jB</sub>는 모두 start L<sub>k</sub> 이전에 끝난다. y 쪽에는 타일마다 버전이 둘이다. 버전 (T<sub>k</sub>, y)는 live = [start T<sub>k</sub>, end V<sub>k</sub>)이고, 그 안에서 y에 쓰는 V<sub>k</sub>는 유일한 reader라 예외에 해당한다. 버전 (V<sub>k</sub>, y)는 live = [start V<sub>k</sub>, end S<sub>k</sub>)이고, T<sub>k</sub>는 edge T<sub>k</sub> → V<sub>k</sub> 때문에 그 전에 끝난다. 다른 타일의 writer는 S<sub>k</sub> → T<sub>k+B</sub> → V<sub>k+B</sub> 사슬로 두 live 뒤에, S<sub>k−B</sub> → T<sub>k</sub> 사슬로 두 live 앞에 놓인다.</p>
+      </div>
+      <p id="passage-gap--8623adc96b1ffb95" data-passage="gap">재사용 의존 T<sub>k</sub> → L<sub>k+B</sub>와 S<sub>k</sub> → T<sub>k+B</sub>가 다음 writer를 값의 수명이 끝난 뒤로 미루므로, 타일 그래프에서는 의존이 옳은 한 토큰 검사만으로 값 수명이 지켜진다. 허점은 의존이 빠지거나 틀렸을 때만 드러난다. 그리고 검사기가 필요한 때가 바로 그때다. 스케줄러나 그래프 생성기의 버그로 의존이 빠진 스케줄을 잡으라고 검사기를 두는 것이기 때문이다. 검사기를 만들 때 머릿속에 둔 "정상 스케줄"이 이미 그 성질을 만족하면, 검사기가 그 성질을 확인하지 않아도 모든 테스트가 통과한다.</p>
+      <p id="passage-gap--158f22dec71e36ea" data-passage="gap">수치 실행의 tag가 예제 14.5의 덮어쓰기를 잡기는 했다. 그러나 그것은 주어진 타임라인 하나를 실제로 돌려 보는 동적 검사다. 작업마다 어느 타일을 읽어야 하는지 tag를 붙여 주어야 쓸 수 있고, 어느 쓰기가 덮어썼는지가 아니라 "틀린 타일"을 읽었다는 사실만 알려 준다.</p>
+      <div class="widget" data-widget="tiles" data-scenario="gap"></div>
+      <div id="passage-gap--feebc167baa51e60" data-passage="gap" class="practice"><span class="head">실습 14.2</span>
+        <p id="passage-gap--2b6404e6e0478152" data-passage="gap">위젯은 gap 시나리오의 고정 타임라인을 보여 준다. 위젯의 값 수명 검사는 이 장의 타일 그래프용 단순판이다. 버전을 tile 번호로 묶고, 제자리 갱신 예외를 reader 전체에 준다. 버전마다 reader가 하나인 타일 그래프에서는 알고리즘 14.3과 결과가 같다. 검사 결과에서 "구간 겹침 검사"는 통과하고 "값 수명 검사(정의→마지막 사용)"와 수치 실행은 실패하는지 확인하라. 값 수명 검사 줄에는 L1 쓰기 [4,8)가 x0의 tile 0 값 수명 [0,14)과 겹친다는 메시지가 나온다. 화면의 버퍼 줄은 타일별 접근을 묶어 보여 주지만, 판정은 정의 14.10처럼 writer가 만든 버전마다 따로 수행한다. 버퍼 줄에서 위반 구간이 어디에 칠해지는지 보고, <strong>원래 설정으로</strong>를 눌러 기본 그래프에서는 네 검사가 모두 통과함을 확인하라.</p>
+      </div>
+      <div id="passage-gap--42c770f4d8a1b8af" data-passage="gap" class="practice"><span class="head">연습 문제 14.6</span>
+        <p id="passage-gap--f98800ff6465f074" data-passage="gap">알고리즘 14.3을 구현하다가 live의 끝을 reader의 끝이 아니라 시작으로 잘못 계산했다. gap 타임라인은 여전히 거부되는가? 이 버그를 드러내는 타임라인을 만들어라.</p>
+      </div>
+
+
+      <h2 data-passage="implementations" id="implementations"><span class="sec">14.7</span>실제 구현: 검증된 스케줄러와 최적 스케줄러</h2>
+      <p id="passage-implementations--de2d9c715b4f9387" data-passage="implementations">CompCert-KVX는 스케줄 결과의 의미를 검사하고, Unison은 모델 안에서 비용이 가장 작은 배치를 찾는다. Peano는 먼저 휴리스틱을 시도하고 정해진 조건에서만 solver로 후보를 구한다.</p>
+      <h3 data-passage="impl-compcert" id="impl-compcert"><span class="sec">14.7.1</span>CompCert-KVX: 증명된 검사기</h3>
+      <p id="passage-impl-compcert--274135f1326c24d1" data-passage="impl-compcert">CompCert-KVX는 스케줄러가 만든 bundle을 검사한다. 증명은 Coq로 작성된 검사기가 받아들인 결과에 적용된다.</p>
+      <details class="impl"><summary>선택 읽기: CompCert-KVX 검사기의 소스 위치</summary>
+      <p id="passage-impl-compcert--58bdaf980c7f49ea" data-passage="impl-compcert">검사기는 컴파일러가 내보낼 결과의 의미가 원본과 같은지 확인한다. 구체적인 검사 경로는 CompCert-KVX의 Coq 문서에서 <code>PostpassScheduling</code> 모듈(oracle 공리 <code>schedule</code>, <code>verify_schedule</code>, <code>verify_par</code>, 크기를 맞춰 보는 <code>verify_size</code>, 이를 묶는 <code>verified_schedule</code>)과, KVX의 bundle을 추상 basic block 언어로 옮겨 순차 의미와 병렬 의미를 함께 정의하는 <code>Asmblockdeps</code>를 읽는다<cite data-ref="compcert-kvx-doc"></cite>. 문서 페이지는 고정 revision이 없으므로 읽은 날짜를 함께 적어 두는 것이 좋다. 교과서 모델과 다른 점. 검사하는 것은 의미 보존이지 (D)·(R)이 아니다. interlock 기계를 대상으로 하므로 지연과 자원 모델은 oracle 안에만 있고 성능에만 영향을 준다. 최적성은 주장하지 않는다.</p>
+      </details>
+      <h3 data-passage="impl-unison" id="impl-unison"><span class="sec">14.7.2</span>Unison: 모델 안의 최적</h3>
+      <p id="passage-impl-unison--f4c3793a467c7a07" data-passage="impl-unison">Unison은 발행 시점과 레지스터 배정을 함께 결정한다. 의존, 유닛 예약, 값의 간섭을 한 CP 모델에 넣고, 그 모델에 주어진 실행 비용이나 코드 크기 같은 목적을 최소화한다(7.6.4절). 저자들은 정해진 시간 제한 안에 최대 946개 명령의 함수를 최적으로 풀었다고 보고한다<cite data-ref="unison2019" data-loc="초록"></cite>. 정의 14.8의 말로 하면 이 "최적"은 Unison의 모델 안에서 해와 같은 하한까지 증명한 optimal이고, 시간 제한 안에 그 하한을 증명하지 못한 함수에는 최적을 주장할 수 없다. 모델의 실행 비용은 추정값이므로 7.6.4절의 속도 향상도 추정이며, 실제 실행으로 확인한 것은 Hexagon의 결과다. 구현과 실험 조건은 <a href="https://github.com/unison-code/unison">공개 저장소</a>와 논문에서 확인한다.</p>
+      <h3 data-passage="impl-peano" id="impl-peano"><span class="sec">14.7.3</span>AMD Peano: 휴리스틱 먼저, solver는 목표 II에서만</h3>
+      <p id="passage-impl-peano--dcaba958892c6dac" data-passage="impl-peano">Peano의 AI Engine용 post-RA software pipeliner는 한 II에서 휴리스틱 전략들을 차례로 시도하고, 모두 실패하면 II가 사용자가 지정한 목표 II와 같을 때만 solver를 부른다. 주석은 목표 II를 "이 II에 도달하려고 시간을 더 써도 된다는 사용자의 허락"이라고 적는다. 목표 II는 숨은 옵션 <code>aie-postpipeliner-target-ii</code>나 루프 metadata에서 온다. solver 목록은 빌드에 Z3가 있을 때만 <code>Z3BinarySolver</code>를 담는다. 변수는 (명령, stage, modulo cycle)로 색인한 Boolean이다<cite data-ref="llvm-aie-snapshot" data-loc="AIEPostPipeliner.cpp · tryApproaches"></cite> <cite data-ref="llvm-aie-snapshot" data-loc="AIESWPSolver.{h,cpp}"></cite>.</p>
+      <p id="passage-impl-peano--a6bc4d8899d8d48f" data-passage="impl-peano">이 경로에는 이 장의 두 생각이 함께 있다. 첫째, solver의 답을 다시 검사한다. <code>applySolver</code>의 주석은 자원 hazard를 모델에 넣지 않았다고 밝히고, solver가 낸 cycle을 <code>CheckFixedSchedule</code> 전략으로 다시 배치해 모든 제약을 확인한다. solver는 oracle이고 기존 스케줄 검사가 검사기다. 둘째, 상태와 예산이다. <code>solveModel</code>은 Z3의 unsat과 unknown을 모두 실패로 돌려준다. 기본값인 결정적 모드에서는 Z3에 시간 제한을 걸지 않는 대신, 문제 크기로 예상 시간(0.02 × 행 수 × 변수 수 ms)을 계산해 한도(기본 2000 ms)를 넘으면 solver를 아예 부르지 않는다<cite data-ref="llvm-aie-snapshot" data-loc="AIEPostPipeliner.cpp · applySolver"></cite> <cite data-ref="llvm-aie-snapshot" data-loc="AIESWPSolver.cpp · solveModel"></cite>. 추정 시간은 호출 여부를 정하는 문턱이고, 표 14.3의 node 예산처럼 탐색을 중간에 끊고 증명된 하한을 돌려주는 장치가 아니다. 그래서 출력은 결정적이지만, 추정이 실제보다 작으면 컴파일 시간에 상한이 없다.</p>
+      <p id="passage-impl-peano--cb3f1c944d5ca110" data-passage="impl-peano">solver 호출마다 II와 허용 stage 수가 정해진다. 그 II와 stage 수에서 실제로 합법인 배치가 모두 solver 모델을 만족할 때, 모델의 unsat은 그 범위에 실제 스케줄이 없다는 뜻이다. Peano의 모델은 자원 hazard를 빼지만 스케줄 길이와 명령마다 놓을 수 있는 cycle도 제한하므로, 이 조건은 따로 확인해야 한다. sat이면 자원 검사를 거칠 후보를 얻는다. unknown, solver의 미호출, 후보 재검사 실패는 그 한도의 불가능 증명이 남지 않는 경우다.</p>
+      <h3 data-passage="impl-showdown" id="impl-showdown"><span class="sec">14.7.4</span>상용 컴파일러의 비교: 최적과 휴리스틱</h3>
+      <p id="passage-impl-showdown--afa0950f2b5cccf2" data-passage="impl-showdown">Ruttenberg, Gao, Stoutchinin, Lichtenstein은 두 software pipeliner를 같은 컴파일러 안에 넣어 비교했다. 하나는 Silicon Graphics MIPSpro 컴파일러의 pipeliner로, 가지치기를 많이 한 branch-and-bound 열거다. 가지치기와 레지스터 할당과의 상호작용 때문에 이것은 휴리스틱이다. 다른 하나는 스케줄링과 레지스터 할당을 하나의 정수 계획 문제로 푸는 McGill의 MOST다. 비교한 기계는 순서대로 최대 네 명령을 발행하는 슈퍼스칼라 MIPS R8000이다<cite data-ref="ruttenberg1996" data-loc="초록, §1.3"></cite>.</p>
+      <details class="aside">
+        <summary>상용 컴파일러 비교의 측정 조건과 결과</summary>
+      <p id="passage-impl-showdown--e70aaee542e9d55f" data-passage="impl-showdown">MOST에는 루프마다 3분의 제한을 두었고, 그 안에 레지스터 사용이 최소인 rate-optimal 스케줄을 찾지 못하면 최적이 아닌 해로 물러났다<cite data-ref="ruttenberg1996" data-loc="§3.3"></cite>.</p>
+      <p id="passage-impl-showdown--e59feb5b12cb35ca" data-passage="impl-showdown">SPEC92 부동소수 벤치마크 14개에서 휴리스틱 쪽 코드가 8개에서 더 빨랐고 전체 기하평균으로 8% 앞섰다. 저자들은 그 차이의 큰 부분이 R8000 메모리 시스템의 동적 효과에서 왔고, MIPSpro는 bank 짝짓기 휴리스틱으로 이를 줄이지만 정수 계획 모델은 이를 최적화하지 않았다고 설명한다<cite data-ref="ruttenberg1996" data-loc="§4.5"></cite>.</p>
+      <p id="passage-impl-showdown--83f4afb36a677a10" data-passage="impl-showdown">컴파일 시간은 14개 벤치마크에서 MIPSpro 스케줄러 237초, 정수 계획 스케줄러 67,634초였다<cite data-ref="ruttenberg1996" data-loc="§4.7"></cite>.</p>
+      <p id="passage-impl-showdown--761dc66f6b745a63" data-passage="impl-showdown">결론에서 저자들은 최적 방법이 휴리스틱보다 낮은 II를 찾은 루프를 하나만 발견했고, 그 경우도 휴리스틱의 backtracking 한도를 조금 올리자 같아졌으며, 휴리스틱이 스케줄한 가장 큰 루프는 연산 116개, MOST가 최적으로 푼 가장 큰 루프는 61개였다고 적는다<cite data-ref="ruttenberg1996" data-loc="§5"></cite>(모두 저자 보고).</p>
+      </details>
+
+      <p id="passage-impl-showdown--5ea9cbccab9f3739" data-passage="impl-showdown">저자 보고에서 휴리스틱 쪽은 실측 기준으로 기하평균 8% 앞섰다. 저자들은 R8000의 동적 메모리 효과를 모델에 넣지 않은 점을 주요 원인으로 설명한다<cite data-ref="ruttenberg1996" data-loc="§4.5"></cite>. 정확 탐색은 사용한 모델 안에서 비교 기준을 준다.</p>
+      <p id="passage-impl-showdown--78905ee9464de186" data-passage="impl-showdown">이 기준은 하드웨어 변경을 평가할 때도 필요하다. greedy-trap에 ADD 유닛을 하나 추가하면 list의 결과는 8에서 7로 줄지만, 정확 탐색의 최적값은 두 기계 모두 7이다. list의 결과만 보면 ADD 유닛이 1 cycle을 줄인 것 같지만, 그 1 cycle은 기존 기계에서 휴리스틱이 잃은 것이다. ADD 유닛을 추가한 기계에서 H = 6의 불가능을 보이는 데는 node 15개가 필요했고, MUL에 대한 결합 하한도 여전히 7이다.</p>
+
+      <h2 data-passage="toolkit" id="toolkit">지금까지의 도구</h2>
+      <p id="passage-toolkit--783e4e3e49fce508" data-passage="toolkit">표 14.6에는 타일 시간표, 실행 중 기다림, 스케줄 검증에 쓰는 도구가 있다. 연산 단위 스케줄링의 도구는 7장 표 7.8에 있다.</p>
+      <div class="tbl-wrap"><table>
+        <caption style="caption-side:top;text-align:left;color:var(--ink-3);font-size:14px;padding-bottom:.4rem">표 14.6 12–14장의 도구</caption>
+        <thead><tr><th>문제</th><th>모델·정의</th><th>하한·알고리즘</th><th>장</th></tr></thead>
+        <tbody>
+          <tr><td id="passage-toolkit--c3d86d0b7e8ae0f8" data-passage="toolkit">엔진 단위의 시간표</td><td id="passage-toolkit--6c44ec929d2993c3" data-passage="toolkit">작업, 엔진 점유, 주기 타일 스케줄과 II<sub>tile</sub></td><td id="passage-toolkit--46fc0d9127e5bf8f" data-passage="toolkit">엔진 하한, tensor 완료 시간 하한</td><td data-passage="toolkit">12장</td></tr>
+          <tr><td id="passage-toolkit--15f1eb2ec70e2a5a" data-passage="toolkit">버퍼를 몇 개, 언제 다시 쓰는가</td><td id="passage-toolkit--ac59f5f10a54c3e1" data-passage="toolkit">데이터 준비 의존, 버퍼 재사용 의존, 보유 시간</td><td id="passage-toolkit--b1c4d4cddb8c2b9c" data-passage="toolkit">버퍼 수 조건, 재사용 순환의 하한, 공유 DMA 49의 최적성</td><td data-passage="toolkit">12장</td></tr>
+          <tr><td id="passage-toolkit--e7215d9d771a1cb4" data-passage="toolkit">지연이 흔들릴 때</td><td id="passage-toolkit--252baec992ed5a77" data-passage="toolkit">완료 토큰과 flag, 정적 블록과 진입 조건</td><td id="passage-toolkit--0009f66cd7f917c7" data-passage="toolkit">최악 지연 계획과 토큰 실행의 안전성</td><td data-passage="toolkit">13장</td></tr>
+          <tr><td id="passage-toolkit--7c8ce9e81a912907" data-passage="toolkit">유한 큐에서 멈추지 않기</td><td id="passage-toolkit--22a2c2604b1da66a" data-passage="toolkit">교착, 안전성과 진행성</td><td id="passage-toolkit--543fac757945a032" data-passage="toolkit">위상 순서 투입의 진행성</td><td data-passage="toolkit">13장</td></tr>
+          <tr><td id="passage-toolkit--76abbb800502c004" data-passage="toolkit">스케줄이 맞다는 근거</td><td id="passage-toolkit--66c2000685d37d9d" data-passage="toolkit">독립 검사기, 보장과 신뢰 기반, 버퍼 값의 수명, refinement</td><td id="passage-toolkit--5c02bbf0c944e47b" data-passage="toolkit">스케줄 검사, 값 수명 검사, translation validation</td><td data-passage="toolkit">14장</td></tr>
+          <tr><td id="passage-toolkit--666a8c4fe7486a09" data-passage="toolkit">스케줄이 좋다는 근거</td><td id="passage-toolkit--ac9e50ebf0d569f0" data-passage="toolkit">하한, 최적, 탐색 결과의 상태</td><td id="passage-toolkit--5514e333d853c46b" data-passage="toolkit">경로·자원·결합 하한, horizon 탐색, 정수 계획·CP·SAT</td><td data-passage="toolkit">14장</td></tr>
+        </tbody>
+      </table></div>
+
+      <h2 data-passage="pitfalls" id="pitfalls">흔한 오해와 함정</h2>
+      <ol class="pitfalls">
+        <li id="passage-pitfalls--1ecf0041a1761e4c" data-passage="pitfalls"><span class="claim">오해: 검사기를 통과했으니 스케줄은 맞다.</span> 어떤 검사를 통과했는지가 빠진 말이다. 구간 겹침 검사만 하는 타임라인 검사는 아직 읽히지 않은 버퍼를 덮어쓰는 gap 타임라인을 통과시킨다(예제 14.5). 각 검사의 보장과 신뢰 기반을 함께 적어야 한다(표 14.1).</li>
+        <li id="passage-pitfalls--2646e8ef916aa916" data-passage="pitfalls"><span class="claim">오해: solver가 시간 안에 II = 2를 못 찾았으니 II = 2는 불가능하다.</span> 시간 제한으로 끝난 결과는 unknown이고 infeasible이 아니다(정의 14.8). infeasible이었더라도 그 모델이 실제보다 무엇을 더 고정했는지(stage 수, bank 배치) 확인해야 한다. 그런 모델의 infeasible은 고정한 범위 안에서만 성립한다. 자원 hazard처럼 제약을 빼기만 한 모델에서는 반대로 infeasible이 실제에서도 성립하고, sat이 낸 해를 다시 검사해야 한다(14.7.3절). Peano의 solver 모델은 자원 hazard를 빼는 한편 stage 수와 명령마다 놓을 수 있는 cycle을 제한한다.</li>
+        <li id="passage-pitfalls--e3f373fc6c497ae5" data-passage="pitfalls"><span class="claim">오해: "optimal"이면 하드웨어에서 가장 빠르다.</span> 최적은 모델 안의 주장이다. 상용 비교에서 정수 계획 스케줄러의 코드는 휴리스틱보다 기하평균 8% 느렸고, 저자들은 그 큰 부분을 모델에 없는 메모리 bank 효과로 설명했다(저자 보고).</li>
+        <li id="passage-pitfalls--c65cdc7f5e8c35c9" data-passage="pitfalls"><span class="claim">오해: list 결과와 하한의 차이가 휴리스틱의 손실이다.</span> 그 차이에는 하한의 약함도 들어 있다. greedy-trap의 차이 8 − 6 = 2 cycle 가운데 1 cycle은 하한 6이 약해서 생긴 것이고, 결합 하한 7을 쓰면 휴리스틱의 손실은 1 cycle이다.</li>
+      </ol>
+
+      <h2 data-passage="summary" id="summary">요약</h2>
+      <ul>
+        <li id="passage-summary--5a6db048746c8377" data-passage="summary">검사기는 스케줄러의 장부가 아니라 결과만 받아 예약표를 다시 쌓아야 한다. 건전한 검사기가 통과시킨 시간표는 주어진 모델에서 합법이다(성질 14.1). 그 모델과 의존이 실제 타깃과 프로그램에 맞는지 확인해야 한다.</li>
+        <li id="passage-summary--d2c3e016bf05964f" data-passage="summary">검사마다 보장과 신뢰 기반이 다르다. 스케줄 검사는 그래프에 대한 시간·자원을, 차분 실행은 시험한 입력의 값을, 손상 실험은 망가뜨려 시험한 입력의 거부만 보장한다.</li>
+        <li id="passage-summary--7c0e7c8e1a8d49be" data-passage="summary">translation validation은 번역마다 의미 보존을 검사한다. CompCert-KVX는 믿지 않는 스케줄러와 증명된 검사기로 interlock VLIW의 스케줄링을 검증하며, 지연 모델은 oracle 안에만 둔다.</li>
+        <li id="passage-summary--c8ba57fee94235d9" data-passage="summary">최적성의 증명은 상한(해)과 같은 하한이다. 경로 하한과 자원 하한을 한 자원 위에서 섞으면 greedy-trap의 하한이 6에서 7로 오르고, 공유 DMA의 49는 문제 맞춤 하한으로 최적이 증명된다.</li>
+        <li id="passage-summary--1ab7238d56ddb7c3" data-passage="summary">horizon 탐색, time-indexed 정수 계획, CP, SAT/SMT는 같은 판정 문제의 다른 표현이다. 결과는 optimal, feasible, infeasible, unknown으로 구분하고, unknown을 infeasible로 보고하지 않는다.</li>
+        <li id="passage-summary--22b232c41c7d6fdb" data-passage="summary">실행 구간의 겹침만 보는 타임라인 검사는 아직 읽히지 않은 값을 덮어쓰는 gap 타임라인을 놓친다. 버퍼 값의 수명을 보는 검사(알고리즘 14.3)를 더하면 gap을 잡고, 재사용 의존을 갖춘 타일 그래프에서는 토큰 검사만으로 값 수명이 지켜진다(성질 14.3).</li>
+      </ul>
+
+      <h2 data-passage="notes" id="notes">장 노트</h2>
+      <div class="notes">
+        <p id="passage-notes--5fb16f39dbddc989" data-passage="notes">검증과 최적성을 함께 묶는 관점은 Castañeda Lozano·Schulte의 개관에서 왔다. 그들은 조합 최적화 방법이 주어진 모델 안에서 최적해를 내는 대신 컴파일 시간이 길다고 정리한다<cite data-ref="castaneda2019"></cite>. 기본 블록 스케줄의 정수 계획법은 Wilken·Liu·Heffernan<cite data-ref="wilken2000"></cite>, 같은 벤치마크의 CP 비교는 van Beek·Wilken<cite data-ref="vanbeek2001"></cite>, 상용 컴파일러에서 최적 방법과 휴리스틱의 비교는 Ruttenberg 외<cite data-ref="ruttenberg1996"></cite>를 따랐다. MII 하한과 반복 modulo 스케줄링은 Rau의 IMS 논문이 기준이다<cite data-ref="rau1994"></cite>.</p>
+        <p id="passage-notes--83436083a07be464" data-passage="notes">translation validation은 Pnueli·Siegel·Singerman<cite data-ref="pnueli1998"></cite>과 Necula<cite data-ref="necula2000"></cite>에서 시작한다. VLIW 스케줄링의 검증은 Six·Boulmé·Monniaux<cite data-ref="six2020"></cite>와 superblock으로 넓힌 후속 연구<cite data-ref="six2022"></cite>, 그리고 CompCert-KVX의 Coq 문서<cite data-ref="compcert-kvx-doc"></cite>를 읽었다. Peano의 solver 경로는 고정 snapshot의 <code>AIEPostPipeliner.cpp</code>, <code>AIESWPSolver.{h,cpp}</code>에서 함수 이름과 줄 번호를 확인했다<cite data-ref="llvm-aie-snapshot"></cite>. Unison의 수치는 TOPLAS 논문의 초록에서 옮겼다<cite data-ref="unison2019"></cite>.</p>
+        <p id="passage-notes--3fe78675d2348057" data-passage="notes">더 읽을 곳. 이전 판의 <a href="10-search.html">최적 탐색 장</a>과 <a href="11-validation.html">검증 장</a>에는 대칭 깨기와 값 수명 검사에 관한 설명이 있다.</p>
+        <details class="impl"><summary data-passage="notes" id="source-lines">소스 위치: 본문에서 인용한 함수와 줄 번호</summary>
+          <p id="passage-notes--dee02451b6e50254" data-passage="notes">본문은 함수 이름으로만 가리키고, 줄 번호는 여기에 모았다. 모두 장 노트에 적은 고정 snapshot 기준이며, 링크가 있는 항목은 해당 줄로 바로 간다.</p>
+          <div class="tbl-wrap"><table>
+            <thead><tr><th>절</th><th>대상</th><th>파일 · 줄</th></tr></thead>
+            <tbody>
+            <tr><td data-passage="notes">14.7.3</td><td id="passage-notes--1fabac37b394eedc" data-passage="notes"><code>tryApproaches</code>의 목표 II 주석</td><td id="passage-notes--d8985be3b7bdc7be" data-passage="notes"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEPostPipeliner.cpp#L1845-L1858">AIEPostPipeliner.cpp L1845–1858</a></td></tr>
+            <tr><td data-passage="notes">14.7.3</td><td id="passage-notes--4d77f70d42757ee9" data-passage="notes">solver 목록(<code>Z3BinarySolver</code>)</td><td id="passage-notes--9ef58b79ea25533b" data-passage="notes"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIESWPSolver.cpp#L51-L59">AIESWPSolver.cpp L51–59</a></td></tr>
+            <tr><td data-passage="notes">14.7.3</td><td id="passage-notes--a3f627a0d9a0d413" data-passage="notes">solver 변수 색인</td><td id="passage-notes--743578066cf8f55b" data-passage="notes"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIESWPSolver.h#L35">AIESWPSolver.h L35</a></td></tr>
+            <tr><td data-passage="notes">14.7.3</td><td id="passage-notes--2aece87e38eab038" data-passage="notes"><code>applySolver</code>의 재검사</td><td id="passage-notes--b9a9683d076443e5" data-passage="notes"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIEPostPipeliner.cpp#L1911-L1940">AIEPostPipeliner.cpp L1911–1940</a></td></tr>
+            <tr><td data-passage="notes">14.7.3</td><td id="passage-notes--c6ba4268fbe45c54" data-passage="notes">예상 시간에 따른 solver 생략</td><td id="passage-notes--9a97246b92d01e56" data-passage="notes"><a href="https://github.com/Xilinx/llvm-aie/blob/152bedac13ea8bc47bc1e8e5d1d0734c89fe175f/llvm/lib/Target/AIE/AIESWPSolver.cpp#L235-L266">AIESWPSolver.cpp L235–266, L412–423</a></td></tr>
+            </tbody>
+          </table></div>
+        </details>
+      </div>
+
+      <h2 data-passage="references" id="references">참고문헌</h2>
+      <div class="bibliography"></div>
+
+      <h2 data-passage="exercises" id="exercises">연습문제</h2>
+      <ol class="chapter-exercises">
+        <li id="passage-exercises--c1abd4ec6b9e416b" data-passage="exercises"><span class="stars">★</span>greedy-trap의 각 연산의 높이를 그림 14.2에서 확인하고, 경로 하한과 자원 하한을 구하라.
+          <details><summary>답</summary><p id="passage-exercises--611d135b3f3750da" data-passage="exercises">store 1, 곱셈 4, n1 5, n2 5(1 + max(h(n3), h(n4), h(n5))), n0 6(n0 → n1 → n4 → s1 = 1 + 1 + 3 + 1)이다. 경로 하한 6, 자원 하한 max(ADD 3, MUL 3, ST 3, bank1 3, issue ⌈9/4⌉ = 3) = 3이다.</p></details></li>
+        <li id="passage-exercises--80bee33fd9e97983" data-passage="exercises"><span class="stars">★</span>동료가 "solver를 1초 돌렸는데 II = 2를 못 찾았으니 이 루프는 II = 2가 불가능하다"고 보고했다. 무엇을 확인해야 하는가?
+          <details><summary>답</summary><p id="passage-exercises--c8632bc5bc8aaeba" data-passage="exercises">결과 상태가 infeasible(unsat)이었는지 unknown(시간 초과)이었는지 확인한다. unknown이면 아무것도 증명되지 않았다. infeasible이었더라도 모델이 실제보다 제약을 더 걸었는지(stage 수 고정, bank 배치 고정 등) 확인해야 한다. 그렇다면 그 모델에서만 불가능하다.</p></details></li>
+        <li id="passage-exercises--e98c9914626245f8" data-passage="exercises"><span class="stars">★★</span>정확 탐색기가 "optimal"이라고 보고할 때 그 주장에 들어 있지 않은 것 세 가지를 들어라.
+          <details><summary>답</summary><p id="passage-exercises--2bdb29881398b74c" data-passage="exercises">첫째, 모델이 하드웨어와 같다는 것이다. 지연과 예약표가 맞아야 하고, bank 효과처럼 모델에 없는 효과가 결과를 바꾸지 않아야 한다(14.7.4절). 둘째, 의존 그래프가 프로그램의 의미를 빠짐없이 담았다는 것이다. 탐색은 주어진 그래프 위에서만 최적이다(14.2절). 셋째, 모델이 미리 고정한 선택(명령 선택, bank 배정, stage 수 등) 밖에 더 좋은 해가 없다는 것이다(14.7.3절).</p></details></li>
+        <li id="passage-exercises--31d3fc7e7f927de9" data-passage="exercises"><span class="stars">★★</span>타일 파이프라인의 TENSOR 엔진에 성질 14.2를 적용하라. S = {T<sub>0</sub>, …, T<sub>5</sub>}, d = 6이다. 12장의 어느 성질과 같은 값이 나오는가? 공유 DMA에서 이 하한이 49보다 작은 이유를 예제 14.3과 비교해 설명하라.
+          <details><summary>답</summary><p id="passage-exercises--6edb47f71ca8294b" data-passage="exercises">e의 최솟값은 T<sub>0</sub>가 L<sub>0</sub>를 기다리는 4, 높이는 재사용 의존 때문에 T<sub>0</sub>, T<sub>1</sub>이 33, T<sub>2</sub>, T<sub>3</sub>이 22, T<sub>4</sub>, T<sub>5</sub>가 11이고, 최솟값은 T → V → S = 6 + 2 + 3 = 11이다. LB<sub>TENSOR</sub> = 4 + 5·6 + 11 = 45로 12장 성질 12.2와 같다. 이 하한은 TENSOR의 용량과 L → T → V → S 사슬만 보므로 DMA를 공유해도 45에 머문다. 예제 14.3은 τ까지 DMA가 해야 하는 일(36 cycle)과 피할 수 없는 유휴(2 cycle)를 더해 49까지 끌어올렸다.</p></details></li>
+        <li id="passage-exercises--9a42165e152ee566" data-passage="exercises"><span class="stars">★★</span>성질 14.3의 증명은 작업 시간에 대해 무엇을 쓰는가? 작업 시간이 0인 작업을 허용해도 결론이 성립하는지 따져라.
+          <details><summary>답</summary><p id="passage-exercises--4654d4c179359345" data-passage="exercises">start(p) ≤ end(p)뿐이다. 나머지는 모두 토큰 검사가 주는 end(p) ≤ start(q)에서 나온다. 길이 0인 작업은 실행 구간이 비어 있어 어느 수명과도 겹치지 않으므로, 작업 시간 0을 허용해도 결론은 그대로다. 작업 시간을 1 이상으로 두는 12장의 조건(ℓ(v) ≥ 1)은 이 증명과 별개로 빈 작업을 막는 입력 조건이다.</p></details></li>
+        <li id="passage-exercises--1900b18866cacb80" data-passage="exercises"><span class="stars">★★</span>reader가 둘인 버전을 만들어 알고리즘 14.3의 예외 규칙을 시험하라. V와 나란히 y를 읽기만 하는 작업 R을 하나 더한 작은 그래프에서, V가 R보다 먼저 y를 덮어쓰는 타임라인을 "reader이기만 하면 허용" 규칙과 이 장의 규칙이 각각 어떻게 판정하는가?
+          <details><summary>답</summary><p id="passage-exercises--4e2d26237345c34c" data-passage="exercises">버전 (T, y)의 reader는 V와 R이다. V가 [a, b)에 y를 쓰는 동안 R이 [a, c)로 아직 읽는다면, "reader이기만 하면 허용" 규칙은 V가 reader라는 이유로 통과시킨다. 이 장의 규칙은 다른 reader R이 start(V) 이전에 끝나지 않았으므로 거부한다. R이 V의 시작 전에 끝나는 타임라인은 두 규칙 모두 통과시킨다. 예컨대 T가 [0, 2)에 y를 쓰고 V가 [2, 4), R이 [2, 5)에 실행되면 앞의 규칙은 통과시키고 이 장의 규칙은 거부한다.</p></details></li>
+        <li id="passage-exercises--74c3f39f2bd22181" data-passage="exercises"><span class="stars">★★★</span>노출 파이프라인 기계를 위한 translation validator를 설계한다면, CompCert-KVX의 두 검사(<code>verify_schedule</code>, <code>verify_par</code>)에 무엇을 더해야 하는가? 더한 검사의 신뢰 기반은 무엇인가?
+          <details><summary>답</summary><p id="passage-exercises--ef1c99b872ade959" data-passage="exercises">bundle 목록의 의미를 정할 때 결과가 기록되는 cycle을 포함해야 한다. 곧 각 연산의 기록 시점을 지연 모델로 정하고, 기호 실행이 cycle 단위로 레지스터 상태를 추적해 소비자가 읽는 값이 원래 순차 의미의 값과 같은지 확인한다. 동시에 같은 레지스터에 두 기록이 떨어지는 경우(3장 예제 3.5의 LEQ 경우처럼 HPL-PD가 값을 정의하지 않는 경우)를 거부해야 한다. 신뢰 기반에는 지연 모델과 예약표가 하드웨어와 같다는 가정, 그리고 stall과 interrupt의 의미(3장)가 들어간다. interlock 기계에서는 oracle 쪽에 있던 것이 검사기의 신뢰 기반으로 옮겨 온다.</p></details></li>
+      </ol>
+
+      <h2 data-passage="solutions" id="solutions">연습 문제 풀이</h2>
+      <div class="solutions">
+        <h3>연습 문제 14.1</h3>
+        <p id="passage-solutions--18c833202a606f23" data-passage="solutions">WB를 쓰는 offset이 곱셈 3, 덧셈 1이므로 곱셈 다음 덧셈의 금지 거리는 3 − 1 = 2다(2장 정의 2.6). 자원 예약 절차가 WB를 빠뜨리면 장부에는 WB 사용이 없으므로 스케줄러는 σ(A) = σ(M) + 2에 덧셈을 넣고, 같은 장부를 읽는 검사도 통과시킨다. 알고리즘 14.1은 예약표를 다시 쌓으므로 cycle σ(M) + 3의 WB 충돌을 찾아 거부한다.</p>
+        <h3>연습 문제 14.2</h3>
+        <p id="passage-solutions--48ae51630f734433" data-passage="solutions">(가)와 (다)다. (가)는 값만 비교해서는 보이지 않는다. bank 충돌을 값에 반영하지 않는 실행 모델에서는 결과가 맞을 수 있다. 실행 전에 스케줄 검사를 하면 거부되지만, 그것은 값 비교가 잡은 것이 아니다. (나)는 원본 reference와 비교하면 x ≠ 0인 입력에서 잡힌다. (다)는 차분 실행이 같은 모델 위에서 돌기 때문에 잡을 수 없다. 하드웨어 측정이 필요하다.</p>
+        <h3>연습 문제 14.3</h3>
+        <p id="passage-solutions--6bbd77ea07165ba5" data-passage="solutions">의미 동치 검사는 bundle의 순서와 병렬 의미만 보고 결과가 몇 cycle 뒤에 기록되는지는 보지 않는다. 소비자를 생산자의 지연보다 일찍 발행한 스케줄은 순서상으로는 생산자 뒤에 소비자가 있으므로 순차 의미 비교를 통과한다. 그러나 노출 파이프라인에서는 3장 예제 3.2의 M<sub>3</sub>처럼 타깃 레지스터에 남은 이전 값을 읽는다. 반대로 예제 3.4처럼 기록 전의 이전 값에 의도적으로 기대는 코드는 순차 의미로는 틀린 코드로 보여 거부된다.</p>
+        <h3>연습 문제 14.4</h3>
+        <p id="passage-solutions--f7bf141d71d0e922" data-passage="solutions">MUL 수요가 연산 3개 × 점유 3 = 9라 자원 하한이 9, 높이는 6 그대로이므로 경로·자원 하한의 최댓값은 9다. LB<sub>MUL</sub>은 e의 최솟값 1 + (3 − 1)·3 + 높이 4 = 11이다. 탐색 결과가 11이므로 LB<sub>MUL</sub>이 최적값과 같고, list의 12는 1 cycle 길다.</p>
+        <h3>연습 문제 14.5</h3>
+        <p id="passage-solutions--0fbfa940b3154442" data-passage="solutions">창은 n0 [0, 2], n2 [0, 3], n1 [1, 3], n3 [1, 4], n5 [1, 4], n4 [2, 4], s0 [4, 7], s2 [4, 7], s1 [5, 7]이라 3 + 4 + 3 + 4 + 4 + 3 + 4 + 4 + 3 = 32개다. 변수는 늘지만 H가 최적보다 넉넉하면 해가 많아져 하나를 찾기는 대개 쉬워진다. 어려운 것은 최적값 바로 아래 horizon의 불가능을 증명하는 쪽이다. 곱셈 점유 3인 예에서 H = 10 반박에 node 1328개가 든 것이 그 예다.</p>
+        <h3>연습 문제 14.6</h3>
+        <p id="passage-solutions--8596fee65d3dfffd" data-passage="solutions">gap에서는 live(L<sub>0</sub>, x0)가 [0, 8)이 되고 L<sub>1</sub> [4, 8)이 그 안에 있으므로 여전히 거부된다. 버그를 드러내려면 덮어쓰기가 reader가 실행되는 동안 일어나야 한다. 예컨대 L<sub>0</sub> [0, 4) 뒤에 T<sub>0</sub>가 [4, 10)에 x0를 읽는 동안 L<sub>1</sub>이 [6, 10)에 x0에 쓰고, 나머지를 V<sub>0</sub> [10, 12), S<sub>0</sub> [12, 15), T<sub>1</sub> [15, 21), V<sub>1</sub> [21, 23), S<sub>1</sub> [23, 26)로 둔 타임라인은, 잘못된 검사기에서 live가 [0, 4)라 통과한다. 이 경우는 구간 겹침 검사가 따로 잡는다. 검사 하나에만 기대지 않는 이유다.</p>
+      </div>
+
+      <span id="next" aria-hidden="true"></span>
+      <details data-passage="solutions" class="formal-notes" id="formal-notes">
+        <summary>선택 읽기 · 형식 증명 자료</summary>
+        <p id="passage-solutions--3331e97ded7bc827" data-passage="solutions">본문의 정의와 계산을 증명 보조기 Lean 4로 확인하는 자료다. VLIW를 공부하는 데 이 자료나 Lean 지식은 필요하지 않다. 형식화된 명세와 증명까지 확인하려는 독자를 위해 원본의 파일과 정리 이름을 모았다.</p>
+        <div class="aside"><span class="head">독립 검사기</span>
+        <p id="passage-solutions--2edd6e23c83f1f7e" data-passage="solutions">이 절은 Lean 저장소 <code>vliw-lean</code>의 <code>Vliw/Ch10/Checker.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--ec81c7031804f083" data-passage="solutions">알고리즘 14.1은 실행되는 함수 <code>DepGraph.schedCheck</code>다. <code>DepGraph.schedCheck_iff</code>는 이 함수가 통과시키는 스케줄이 정의 2.8의 합법 스케줄과 정확히 같음을 보인다. 스케줄을 연산에서 자연수로 가는 함수로 적으므로 알고리즘의 첫 줄은 형이 보장한다.</li>
+          <li id="passage-solutions--db250d63093484aa" data-passage="solutions">성질 14.1은 <code>compile_legal</code>이다. 스케줄러가 어떤 함수이든, 검사기를 통과하지 못하면 합법인 다른 스케줄을 쓰는 컴파일러의 출력은 합법이다. 그 다른 스케줄로 5장의 직렬 스케줄을 쓰는 경우가 <code>compile_serial_legal</code>이다.</li>
+          <li id="passage-solutions--7d60c84a95149e7a" data-passage="solutions">예제 14.1과 연습 문제 14.1의 숫자는 <code>Vliw/Ch10/Examples.lean</code>에서 컴파일러가 다시 계산한다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">검사마다 다른 보장</span>
+        <p id="passage-solutions--c6f491ae8c7bfbb6" data-passage="solutions"><code>Vliw/Ch10/Guarantee.lean</code>은 표 14.1의 스케줄 합법성, modulo 합법성, 차분 실행, 레지스터 할당, 가속기 타임라인 검사를 정리한다. 가속기 수치 실행과 큐 실행은 각각 <code>Vliw/Ch08/Buffer.lean</code>과 <code>Vliw/Ch09/Queue.lean</code>을 본다.</p>
+        <ul>
+          <li id="passage-solutions--893d3314fad09089" data-passage="solutions">정의 14.2는 <code>Guarantees</code>다. 스케줄 합법성 행에 해당하는 정리는 <code>schedCheck_guarantee</code>다. <code>schedCheck_semantic</code>은 의존 그래프가 모든 의존을 계약의 지연 이상으로 담고, 연산 지연이 1 이상이며 실제 기록 시각이 계약을 지킨다고 가정한다. 이때 검사기를 통과한 스케줄은 순차 실행과 같은 값을 읽고 같은 최종 상태를 남긴다.</li>
+          <li id="passage-solutions--5451463ef5fd59ad" data-passage="solutions">정의 14.3은 <code>corruptionTest</code>다. 모든 스케줄을 통과시키는 검사기가 이 시험에서 걸린다는 것이 <code>acceptAll_fails</code>다.</li>
+          <li id="passage-solutions--bc9425d949931072" data-passage="solutions">표 14.2의 손상 여섯 개는 <code>Examples.lean</code>에 있다. 손상 3과 4는 표에 적은 프로그램으로 확인했다. 손상 2에서는 LD와 함께 bank0도 넘친다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">translation validation</span>
+        <p id="passage-solutions--6388c9d60697db4a" data-passage="solutions">이 절은 <code>Vliw/Ch10/Validation.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--fc6243d44adccf3a" data-passage="solutions">정의 14.4는 <code>Preserves</code>와 <code>Refines</code>, 정의 14.5는 <code>validated</code>와 <code>validated_correct</code>다.</li>
+          <li id="passage-solutions--c3ba8642238c1d39" data-passage="solutions">스케줄링 검사기 <code>Code.schedValidate</code>는 원래 프로그램에서 4장의 의존성 그래프를 다시 만들어 (D)를 본다. <code>Code.schedValidate_sound</code>는 이 검사기를 통과한 스케줄이 의미를 보존함을 보이고, 4장의 정리에서 나온다. 두 block을 기호 실행으로 비교하는 검사기는 만들지 않았다.</li>
+          <li id="passage-solutions--5a568c8ab8377cde" data-passage="solutions">투기 load의 예는 <code>hoisted_not_refines</code>와 <code>deferred_preserves</code>다. 연습 문제 14.3의 검사기는 <code>Code.orderValidate</code>다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">하한</span>
+        <p id="passage-solutions--69f2f89a126d6f04" data-passage="solutions">이 절은 <code>Vliw/Ch10/Bound.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--292320d3b07a539a" data-passage="solutions">정의 14.6은 <code>DepGraph.IsLowerBound</code>다. <code>optimal_of_lowerBound</code>는 하한과 완료 시간이 같은 합법 스케줄이 최적임을 보인다. <code>not_lowerBound_of_legal</code>은 완료 시간이 더 작은 합법 스케줄이 있으면 그 값이 하한이 아님을 보인다.</li>
+          <li id="passage-solutions--55c5b61ec938494b" data-passage="solutions">성질 14.2는 <code>DepGraph.res_path_bound</code>다. 그래프, 기계, 용량 1인 자원, offset, 점유 길이가 무엇이든 성립한다.</li>
+          <li id="passage-solutions--d06fe8b8b15fcc26" data-passage="solutions">성질 5.5(나)는 같은 논증을 쓰지만 스케줄에 따라 달라지는 값으로 완료 시간을 묶으므로, 성질 14.2의 경우로 적지는 않았다.</li>
+          <li id="passage-solutions--09c9af2691e5664b" data-passage="solutions">greedy-trap의 하한 6, 7, 7과 타일 예제의 11, 45, 49는 <code>Examples.lean</code>에 있다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">horizon 탐색</span>
+        <p id="passage-solutions--2bdf564f6810d152" data-passage="solutions">이 절은 <code>Vliw/Ch10/Search.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--efa1c1554aad0384" data-passage="solutions">알고리즘 14.2는 실행되는 함수 <code>DepGraph.horizonSearch</code>다. node 예산이 무엇이든 끝난다.</li>
+          <li id="passage-solutions--dcc7b4f2887db810" data-passage="solutions">탐색의 답은 모두 정리다. <code>DepGraph.dfsTop_found</code>는 찾은 스케줄이 합법이고 horizon 안에 끝남을, <code>DepGraph.dfsTop_fail</code>은 탐색이 실패하면 그 horizon 안에 끝나는 합법 스케줄이 없음을 보인다. <code>DepGraph.horizonSearch_optimal</code>은 optimal이라는 답이 최소 완료 시간임을, <code>DepGraph.horizonSearch_exhausted</code>는 예산이 다한 답의 하한이 증명된 하한임을 보인다.</li>
+          <li id="passage-solutions--e3e51195018fe523" data-passage="solutions">탐색의 세부는 본문의 알고리즘 14.2와 같다. 후보는 작은 cycle부터 시도하고, 검사를 통과하든 못하든 후보 하나가 node 하나이며, 예산은 후보를 시도하기 전에 본다. 이 규칙으로 본문의 node 수가 모두 그대로 나온다.</li>
+          <li id="passage-solutions--8caae55ef9d5a0bc" data-passage="solutions">4, 27, 31, 표 14.3, 2712와 그림 14.3의 기록은 <code>Examples.lean</code>에 있다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">time-indexed 정수 계획</span>
+        <p id="passage-solutions--d610314e6e078534" data-passage="solutions">이 절은 <code>Vliw/Ch10/TimeIndexed.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--ac2924f1f0990eb5" data-passage="solutions">정의 14.9의 정수 계획은 0과 1의 배정에 대한 조건 <code>DepGraph.IlpSol</code>로 적었다. <code>DepGraph.feasible_iff_ilp</code>는 이 계획의 해가 있는 것과 horizon 안에 끝나는 합법 스케줄이 있는 것이 같음을 보인다. solver는 만들지 않았다.</li>
+          <li id="passage-solutions--605d011e358afd72" data-passage="solutions">예제 14.4의 LP 완화가 H = 6에서 해가 없다는 것은 <code>gt_lp6</code>이다. 분모가 무엇이든 분수 해가 없다.</li>
+          <li id="passage-solutions--24214802d2fe65ca" data-passage="solutions">의존 조건의 세 꼴이 0-1 해 위에서 같다는 것은 <code>cumDep_iff</code>와 <code>clauseDep_iff</code>다. 누적합 꼴의 LP 완화가 같거나 더 좁다는 비교는 형식화하지 않았다.</li>
+          <li id="passage-solutions--8197dc3edb90f2c6" data-passage="solutions">예제 14.4의 23, 63, 27과 연습 문제 14.5의 32는 <code>Examples.lean</code>에 있다.</li>
+        </ul>
+      </div>
+        <div class="aside"><span class="head">구간 겹침과 값 수명</span>
+        <p id="passage-solutions--a17158cacbbc8a28" data-passage="solutions">이 절은 <code>Vliw/Ch10/Lifetime.lean</code>에 있다.</p>
+        <ul>
+          <li id="passage-solutions--d157e4af48523c36" data-passage="solutions">정의 14.10은 <code>liveEnd</code>, 알고리즘 14.3은 실행되는 함수 <code>lifeIssues</code>다. <code>lifeIssues_eq_nil_iff</code>는 이 함수가 아무것도 보고하지 않는 것과 값 수명 조건 <code>ValueLifeOk</code>가 성립하는 것이 같음을 보인다.</li>
+          <li id="passage-solutions--cea6d2fb218634ac" data-passage="solutions">성질 14.3은 <code>tile_valueLifeOk</code>다. 12장의 타일 그래프에서 완료 토큰을 지키는 타임라인은 값 수명 검사를 통과한다. 버퍼 수, 타일 수, 작업마다의 시간이 무엇이든 성립하고, 13장 성질 13.2의 경로 가정에서 나온다.</li>
+          <li id="passage-solutions--d4c7a74ff25e21b3" data-passage="solutions"><code>bufOk_of_valueLifeOk</code>는 완료 토큰을 지키는 타임라인에서 값 수명 검사가 구간 겹침 검사를 함의함을 보인다. 역은 성립하지 않고, 예제 14.5의 타임라인이 그 예다.</li>
+          <li id="passage-solutions--c7484c31d97f6f45" data-passage="solutions">표 14.5의 일곱 줄과 예제 14.5의 30, [0, 14), [0, 10)은 <code>Examples.lean</code>의 <code>gapTimeline</code>에 있다. 연습 문제 14.6의 타임라인은 풀이에 적은 것이다.</li>
+        </ul>
+      </div>
+      </details>
+    
+    <section class="reader-tools" id="reader-tools" aria-label="함께 읽기" data-repo="https://github.com/Maokami/vliw-compiler-book-public">
+      <h2>함께 읽기</h2>
+      <p>문장을 선택하거나 문단을 지정해 링크와 인용문을 복사할 수 있습니다.</p>
+      <button type="button" id="choose-passage" aria-pressed="false" hidden>문단 고르기</button>
+      <a href="https://github.com/Maokami/vliw-compiler-book-public/discussions">질문·토론</a>
+      <a href="https://github.com/Maokami/vliw-compiler-book-public/issues">수정 제안과 처리 상태</a>
+      <a href="reader-guide.html">이용 안내</a>
+      <small>원고 리비전 <code title="76933671f1b8ea76f4538c73a38dd5d4045189b3">7693367</code></small>
+    </section>
+    </article>
+  </main>
+</div>
+<script src="assets/refs.js"></script>
+<script src="assets/cite-index.js"></script>
+<script src="assets/course.js"></script>
+<script src="assets/engine-core.js"></script>
+<script src="assets/engine-accel.js"></script>
+<script src="assets/w-core.js"></script>
+<script src="assets/w-accel.js"></script>
+</body>
+</html>

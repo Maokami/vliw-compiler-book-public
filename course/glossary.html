@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>용어집 · VLIW 컴파일러</title>
+<link rel="stylesheet" href="assets/course.css">
+<link rel="stylesheet" href="assets/w-core.css">
+<link rel="stylesheet" href="assets/w-accel.css">
+<meta name="book-source-commit" content="76933671f1b8ea76f4538c73a38dd5d4045189b3"></head>
+<body>
+<div class="layout">
+  <aside class="sidebar" aria-label="목차"></aside>
+  <button class="menu-btn" type="button" aria-label="목차 열기">☰ 목차</button>
+  <main>
+    <article class="content book">
+      <div class="chapter-no">참고</div>
+      <h1>용어집</h1>
+      <p>이 책에서 정의하거나 자주 쓰는 용어를 주제별로 모았다. 뜻은 한두 문장으로 줄였으므로, 정확한 조건은 오른쪽 열의 정의나 절에서 확인하라. 영어 용어를 함께 적었고, 이 책이 영어를 그대로 쓰는 용어(slot, stall, kernel 등)는 영어로 찾으면 된다. 같은 말이라도 문서마다 숫자의 뜻이 다를 수 있다(예: latency와 delay slot). 이 책의 뜻은 여기 적은 것이다.</p>
+      <h2 id="g-machine">기계와 계약</h2>
+      <div class="tbl-wrap"><table class="glossary">
+        <thead><tr><th>용어</th><th>뜻</th><th>처음 나오는 곳</th></tr></thead>
+        <tbody>
+          <tr><td><strong>소스 레지스터(src), 타깃 레지스터(dst)</strong></td><td>연산이 값을 읽는 레지스터와 결과를 쓰는 레지스터. src는 source, dst는 destination의 약자다. 한국어 명칭은 소스·타깃으로 통일한다.</td><td><a href="ch02-machine.html#latency">2.1절</a></td></tr>
+          <tr><td><strong>기록(writeback)</strong></td><td>연산의 결과를 레지스터나 메모리에 쓰는 사건. 발행은 시작 사건이고 지연은 시간 간격이다. 기록은 내부 계산의 종료와 구별한다.</td><td><a href="ch02-machine.html#latency">2.1절</a></td></tr>
+          <tr><td><strong>연산 (operation)</strong></td><td>실행 유닛 하나가 한 번에 수행하는 일의 단위.</td><td><a href="ch01-ilp.html#example">정의 1.1</a></td></tr>
+          <tr><td><strong>명령어 (instruction), bundle, packet</strong></td><td>같은 cycle에 함께 발행되는 연산들의 묶음. VLIW에서는 컴파일러가 묶음을 정한다. IA-64의 bundle은 이 뜻이 아니다(3.5절).</td><td><a href="ch01-ilp.html#instruction">정의 1.3</a></td></tr>
+          <tr><td><strong>slot, issue width</strong></td><td>slot은 명령어 안에서 연산 하나가 들어가는 칸이고, issue width는 한 명령어에 담을 수 있는 연산의 최대 수다. slot마다 실을 수 있는 연산 종류가 정해져 있다.</td><td><a href="ch01-ilp.html#instruction">정의 1.3</a></td></tr>
+          <tr><td><strong>명령 수준 병렬성 (ILP)</strong></td><td>한 명령 흐름 안의 연산을 시간적으로 겹쳐 실행할 수 있는 정도. 주어진 실행에서는 연산 수 / 완료 시간으로 잰다.</td><td><a href="ch01-ilp.html#serial-vs-overlap">정의 1.2</a></td></tr>
+          <tr><td><strong>VLIW, superscalar, EPIC</strong></td><td>명령 수준 병렬성을 찾고 전달하는 설계 방식. superscalar는 하드웨어가 실행 중 병렬성을 찾고, VLIW는 컴파일러가 함께 발행할 연산을 정한다. EPIC은 컴파일러가 독립성을 명시하며 술어·투기 등의 ISA 기능도 활용한다. 인터록 여부는 별도의 실행 계약이다.</td><td><a href="ch01-ilp.html#who-decides">1.3절</a></td></tr>
+          <tr><td><strong>발행 (issue), σ(v)</strong></td><td>연산이 실행 유닛에 들어가 실행을 시작하는 것. 그 cycle을 σ(v)로 쓴다.</td><td><a href="ch02-machine.html#latency">정의 2.1</a></td></tr>
+          <tr><td><strong>지연 (latency), ℓ(v)</strong></td><td>발행부터 결과를 다른 연산이 읽을 수 있다고 하드웨어가 보장하는 가장 이른 cycle까지의 수. 하드웨어 문서의 latency나 delay slot과 숫자가 다를 수 있다.</td><td><a href="ch02-machine.html#latency">정의 2.2</a></td></tr>
+          <tr><td><strong>delay slot</strong></td><td>TI C6000 문서의 용어로, 결과를 쓰기 전에 더 기다려야 하는 cycle 수. 이 책의 지연에서 1을 뺀 값이다.</td><td><a href="ch02-machine.html#latency">2.1절 곁가지</a></td></tr>
+          <tr><td><strong>자원, 용량 c(r), 점유 (occupancy)</strong></td><td>자원은 cycle마다 정해진 양만 쓸 수 있는 하드웨어 요소(유닛, 쓰기 포트, bank). 점유는 연산이 자원을 붙잡는 cycle들이고, 그 개수가 점유 길이다. 지연과 독립이며 처리량을 정한다.</td><td><a href="ch02-machine.html#occupancy">정의 2.4</a></td></tr>
+          <tr><td><strong>파이프라인 유닛</strong></td><td>앞선 연산이 다음 단계로 넘어가면 새 연산을 받을 수 있는 유닛. 점유 길이가 지연보다 짧다.</td><td><a href="ch02-machine.html#occupancy">2.2절</a></td></tr>
+          <tr><td><strong>예약표 (reservation table), ρ<sub>v</sub>(r, k)</strong></td><td>연산 v가 발행 k cycle 뒤에 자원 r을 쓰는 양을 적은 표. 발행 자체도 자원으로 다룬다.</td><td><a href="ch02-machine.html#reservation">정의 2.5</a></td></tr>
+          <tr><td><strong>금지 거리 (forbidden latency)</strong></td><td>두 연산의 예약표를 겹쳤을 때 같은 자원을 용량보다 많이 쓰게 되는 발행 간격.</td><td><a href="ch02-machine.html#reservation">정의 2.6</a></td></tr>
+          <tr><td><strong>기계 모델</strong></td><td>자원 집합과 용량, 그리고 연산 종류마다의 지연과 예약표.</td><td><a href="ch02-machine.html#schedule">정의 2.7</a></td></tr>
+          <tr><td><strong>스케줄, 합법성, 조건 (D)·(R)</strong></td><td>스케줄은 연산마다 발행 cycle을 정한 함수 σ. 의존 조건 (D)와 자원 조건 (R)을 모두 만족하면 합법이다.</td><td><a href="ch02-machine.html#schedule">정의 2.8</a></td></tr>
+          <tr><td><strong>extent ε(v), 완료 시간 (makespan) T</strong></td><td>extent는 결과와 마지막 자원 점유 가운데 늦게 끝나는 쪽까지의 길이. 완료 시간은 모든 연산의 σ(v) + ε(v) 가운데 최댓값이다.</td><td><a href="ch02-machine.html#schedule">정의 2.9</a></td></tr>
+          <tr><td><strong>자원 하한</strong></td><td>자원 r의 총 수요를 용량으로 나누어 올림한 값. 어떤 합법 스케줄도 이보다 짧을 수 없다.</td><td><a href="ch02-machine.html#bounds">성질 2.2</a></td></tr>
+          <tr><td><strong>메모리 bank</strong></td><td>메모리를 나눈 단위로, 포트 수만큼만 같은 cycle에 접근할 수 있는 자원이다. 주소가 달라도 같은 bank면 충돌한다.</td><td><a href="ch02-machine.html#bounds">2.5절</a></td></tr>
+          <tr><td><strong>실행 계약 (execution contract)</strong></td><td>컴파일러가 스케줄의 정확성과 실행 시간을 분석할 때 의존하는 하드웨어의 실행 규칙. 시간, 자원, 가시성, 정지, 인코딩으로 나누어 확인한다.</td><td><a href="ch03-contract.html#what-contract">정의 3.1</a></td></tr>
+          <tr><td><strong>지연 기술자 (latency descriptor)</strong></td><td>연산이 피연산자를 읽는 offset들과 결과가 기록될 수 있는 offset들의 집합.</td><td><a href="ch03-contract.html#what-contract">정의 3.2</a></td></tr>
+          <tr><td><strong>hazard</strong></td><td>앞선 명령어의 연산 u와 뒤 명령어의 연산 v가 같은 위치에 접근할 때, v가 u의 아직 기록되지 않은 결과를 읽으려 하거나(RAW), u가 읽어야 할 값을 v가 먼저 덮어쓰려 하거나(WAR), v의 쓰기가 u의 쓰기보다 먼저 또는 같은 cycle에 기록되려 하는(WAW) 상황이 데이터 hazard다. 어느 cycle에 자원 사용이 용량을 넘는 상황은 구조 hazard다.</td><td><a href="ch03-contract.html#exposed">정의 3.3</a></td></tr>
+          <tr><td><strong>노출 파이프라인(exposed pipeline), 인터록(interlock)</strong></td><td>노출 파이프라인에서는 컴파일러가 해당 hazard를 피하도록 연산을 배치한다. 인터록은 하드웨어가 해당 hazard를 감지해 발행을 늦추는 기능이다. 책임 분담은 hazard 종류마다 다르다.</td><td><a href="ch03-contract.html#exposed">정의 3.4</a></td></tr>
+          <tr><td><strong>stall, 기계 전체 동결, 발행만 멈춤</strong></td><td>시간표에 없던 대기로 발행이 늦어지는 것이 stall이다. 정적 실행 영역의 발행·진행·읽기·기록을 함께 늦추면 기계 전체 동결이다. 새 발행만 막으면 이미 발행한 연산의 진행과 기록은 이어진다. 동결을 풀기 위한 외부 응답은 동결 중에도 진행할 수 있다.</td><td><a href="ch03-contract.html#stall">정의 3.5</a></td></tr>
+          <tr><td><strong>HPL-PD</strong></td><td>HP Labs가 ILP 연구를 위해 정한 아키텍처. 이 책이 쓰는 지연 기술자와 EQ·LEQ 계약의 근거 명세다.</td><td><a href="ch03-contract.html#what-contract">3.1절</a></td></tr>
+          <tr><td><strong>EQ 모델, LEQ 모델</strong></td><td>EQ는 결과가 정확히 지연만큼 뒤에, LEQ는 늦어도 지연까지 기록되는 계약. 이 책의 LEQ는 빨라야 발행 다음 cycle에 기록된다.</td><td><a href="ch03-contract.html#eq-leq">정의 3.6</a></td></tr>
+          <tr><td><strong>단일 대입, 다중 대입</strong></td><td>레지스터에 대기 중인 쓰기가 있는 동안 그 레지스터를 읽거나 다른 쓰기를 발행하지 않는 코드가 단일 대입 코드다. SSA와는 다른 뜻이다. 다중 대입 코드는 interrupt와 발행만 멈춤에서 틀릴 수 있다.</td><td><a href="ch03-contract.html#eq-leq">정의 3.7</a></td></tr>
+          <tr><td><strong>고정 폭 인코딩, IMEM, p-bit, parse bit, template</strong></td><td>명령어를 비트로 적는 방식들. 고정 폭은 빈 slot까지 모두 저장하고, p-bit·parse bit·template은 명령어의 경계나 slot 조합을 표시해 nop을 줄인다.</td><td><a href="ch03-contract.html#encoding">정의 3.8</a></td></tr>
+        <tr><td><strong>후위 주소 갱신, post-increment</strong></td><td>기존 포인터로 메모리에 접근하고 증가한 포인터를 결과로 남기는 주소 방식.</td><td><a href="ch11-isa.html#isel">정의 11.2</a></td></tr><tr><td><strong>분기 지연, delay slot</strong></td><td>분기 발행과 목적지 발행 사이의 간격. 이 책의 지연 슬롯 수는 분기 지연보다 1 작다.</td><td><a href="ch11-isa.html#branch">정의 11.3</a></td></tr><tr><td><strong>hardware loop</strong></td><td>전용 계수·시작 주소로 루프 끝의 반복 제어를 맡는 장치. 설정과 0회 우회는 따로 확인한다.</td><td><a href="ch11-isa.html#hardware-loop">정의 11.4</a></td></tr><tr><td><strong>값 호환, 시간 호환</strong></td><td>같은 동적 연산열에서 레지스터 읽기를 보존하는가와 추가 stall도 없는가를 구분한다. 전체 바이너리 호환보다 좁은 정의다.</td><td><a href="ch11-isa.html#compatibility">정의 11.6</a></td></tr></tbody>
+      </table></div>
+      <h2 id="g-sched">의존과 스케줄</h2>
+      <div class="tbl-wrap"><table class="glossary">
+        <thead><tr><th>용어</th><th>뜻</th><th>처음 나오는 곳</th></tr></thead>
+        <tbody>
+          <tr><td><strong>명령어 선택 (instruction selection)</strong></td><td>중간 표현의 연산을 대상 기계의 명령으로 덮는 일. 스케줄러가 받는 연산의 수, 지연, slot이 여기서 정해진다.</td><td><a href="ch04-deps.html#selection">4.1.1절</a></td></tr>
+          <tr><td><strong>의존 (dependence): RAW, WAR, WAW</strong></td><td>프로그램 순서로 앞뒤인 두 연산이 같은 위치에 접근하고 적어도 하나가 쓰며, 그 사이에 그 위치에 쓰는 다른 연산이 없을 때의 쌍. 참 의존(RAW), 반의존(WAR), 출력 의존(WAW)으로 나뉜다.</td><td><a href="ch04-deps.html#kinds">정의 4.1</a></td></tr>
+          <tr><td><strong>이름 바꾸기 (renaming)</strong></td><td>쓰기마다 새 이름을 주어 레지스터의 WAR·WAW를 없애는 변환. 참 의존만 남는다.</td><td><a href="ch04-deps.html#kinds">정의 4.2</a></td></tr>
+          <tr><td><strong>의존성 그래프, edge 지연 ℓ(u, v)</strong></td><td>연산을 node로, 의존을 edge로 한 그래프. edge 지연은 v가 u보다 적어도 몇 cycle 뒤에 발행되어야 하는지 적은 정수다. 의존이 요구하는 최솟값이거나, 보수 규칙처럼 그보다 크게 잡은 값이다. 최솟값은 0이나 음수일 수 있다.</td><td><a href="ch04-deps.html#graph">정의 4.3</a></td></tr>
+          <tr><td><strong>alias, no-/must-/may-alias</strong></td><td>서로 다른 포인터나 메모리 접근이 같은 위치를 가리키거나 겹치는가에 대한 분석의 답. no-alias를 증명하지 못하면 edge를 남긴다.</td><td><a href="ch04-deps.html#memory">정의 4.4</a></td></tr>
+          <tr><td><strong>restrict</strong></td><td>C의 포인터 한정자. 그 포인터로 수정하는 객체는 다른 경로로 접근하지 않겠다는 프로그래머의 약속이며, 어기면 동작이 정의되지 않는다.</td><td><a href="ch04-deps.html#memory">정의 4.5</a></td></tr>
+          <tr><td><strong>높이 h(v), 임계 경로</strong></td><td>높이는 v에서 시작하는 의존 경로가 요구하는 시간의 하한. 높이가 가장 큰 경로가 임계 경로다.</td><td><a href="ch04-deps.html#bounds">정의 4.6, 4.7</a></td></tr>
+          <tr><td><strong>가장 이른 시각 (ASAP) e(v)</strong></td><td>자원을 무시하고 의존만 지킬 때 v를 발행할 수 있는 가장 이른 cycle. 자원을 무시하므로 합법인 스케줄이 아닐 수 있다.</td><td><a href="ch04-deps.html#bounds">정의 4.8</a></td></tr>
+          <tr><td><strong>반복 거리 d, loop-carried 의존</strong></td><td>반복 i의 연산에서 반복 i + d의 연산으로 가는 의존의 d. d ≥ 1이면 반복을 건너는 의존이다. edge에 ⟨ℓ, d⟩로 적는다.</td><td><a href="ch04-deps.html#loops">정의 4.9</a></td></tr>
+          <tr><td><strong>거리 벡터, 방향 벡터</strong></td><td>중첩 루프에서 의존의 반복 거리를 루프마다 모은 벡터와 그 부호. 의존을 운반하는 루프를 가린다.</td><td><a href="ch04-deps.html#loops">정의 4.10</a></td></tr>
+          <tr><td><strong>list scheduling</strong></td><td>cycle마다 ready 연산을 우선순위 순으로 검사해 자원이 허락하면 배치하는 탐욕적 방법. 결과는 언제나 합법이지만 최적은 아닐 수 있다.</td><td><a href="ch05-list.html#algorithm">알고리즘 5.1</a></td></tr>
+          <tr><td><strong>ready 집합, 준비 시각</strong></td><td>선행이 모두 배치되고 지연도 지나 지금 발행할 수 있는 연산들. 선행의 배치만 보는 것으로는 부족하다.</td><td><a href="ch05-list.html#algorithm">정의 5.2</a></td></tr>
+          <tr><td><strong>우선순위 함수, slack</strong></td><td>ready 연산을 검사할 순서. 높이, slack(늦출 수 있는 여유), 직접 후행 수, 레지스터 압력 등이 쓰이며 어느 것도 늘 이기지 않는다.</td><td><a href="ch05-list.html#priority">정의 5.3, 5.4</a></td></tr>
+          <tr><td><strong>자원 자동기계, packetizer</strong></td><td>예약 상태를 상태로 삼아 자원 검사를 표 조회 한 번으로 줄인 유한 자동기계. LLVM의 packetizer는 packet 하나 안의 유닛 배정을 이런 자동기계로 판정한다.</td><td><a href="ch05-list.html#hazard">정의 5.5</a></td></tr>
+          <tr><td><strong>non-delay 스케줄, delay 스케줄</strong></td><td>지금 넣을 수 있는 연산을 일부러 미루지 않은 스케줄이 non-delay다. top-down list scheduling은 non-delay 스케줄만 만든다.</td><td><a href="ch05-list.html#nondelay">정의 5.6</a></td></tr>
+          <tr><td><strong>top-down, bottom-up</strong></td><td>스케줄을 첫 cycle부터 채우는 방향과 마지막 cycle부터 채우는 방향.</td><td><a href="ch05-list.html#nondelay">5.6절</a></td></tr>
+        </tbody>
+      </table></div>
+      <h2 id="g-loop">루프</h2>
+      <div class="tbl-wrap"><table class="glossary">
+        <thead><tr><th>용어</th><th>뜻</th><th>처음 나오는 곳</th></tr></thead>
+        <tbody>
+          <tr><td><strong>software pipelining</strong></td><td>연속한 반복의 연산들이 시간적으로 겹쳐 실행되도록 루프를 바꾸는 변환.</td><td><a href="ch06-modulo.html#swp">정의 6.1</a></td></tr>
+          <tr><td><strong>modulo 스케줄, 시작 간격 II, stage, SC</strong></td><td>반복 하나의 스케줄 s와 간격 II를 정해 반복 k의 v를 s(v) + k·II에 발행하는 스케줄. s(v)를 II로 나눈 몫이 stage이고, 가장 큰 stage에 1을 더한 값이 stage 수 SC다.</td><td><a href="ch06-modulo.html#definition">정의 6.2</a></td></tr>
+          <tr><td><strong>modulo 예약표 (MRT)</strong></td><td>예약표를 II개의 행으로 접은 표. 모든 행이 용량을 넘지 않는 것이 자원 조건이다.</td><td><a href="ch06-modulo.html#definition">정의 6.3</a></td></tr>
+          <tr><td><strong>ResMII, RecMII, MII</strong></td><td>II의 두 하한. ResMII는 자원별 수요/용량을 올림한 값의 최댓값, RecMII는 순환별 지연 합/반복 거리 합을 올림한 값의 최댓값이다. MII는 둘 중 큰 값이며 언제나 달성되지는 않는다.</td><td><a href="ch06-modulo.html#bounds">정리 6.1, 6.2</a></td></tr>
+          <tr><td><strong>반복 modulo 스케줄링 (IMS)</strong></td><td>Rau의 방법. 놓을 곳이 없으면 강제로 놓고 충돌하는 연산을 빼내며, 예산이 바닥나면 II를 올린다.</td><td><a href="ch06-modulo.html#ims">알고리즘 6.1</a></td></tr>
+          <tr><td><strong>Swing modulo scheduling (SMS)</strong></td><td>순환을 먼저 놓고 이웃 쪽으로 배치하는 순서를 정해 수명을 줄이는 방법.</td><td><a href="ch06-modulo.html#sms">6.5절</a></td></tr>
+          <tr><td><strong>prologue, kernel, epilogue</strong></td><td>pipelined 루프의 세 구간. stage가 하나씩 켜지는 시작, 모든 stage가 겹치는 반복 본문, stage가 하나씩 꺼지는 끝.</td><td><a href="ch06-modulo.html#codegen">6.6절</a></td></tr>
+          <tr><td><strong>kernel-only 코드</strong></td><td>stage마다 술어를 붙여 kernel 한 벌로 루프 전체를 실행하는 코드. 회전하는 술어 같은 하드웨어 지원이 필요하다.</td><td><a href="ch06-modulo.html#kernel-only">6.6.2절</a></td></tr>
+          <tr><td><strong>hardware loop, SPLOOP</strong></td><td>기본 반복 제어와 kernel-only 지원의 차이는 <a href="ch11-isa.html#hardware-loop">11.3절</a>에서 구분한다. TI C64x+의 SPLOOP는 루프의 execute packet들을 버퍼에 담아 반복 발행한다.</td><td><a href="ch06-modulo.html#kernel-only">6.6.2절</a></td></tr>
+        </tbody>
+      </table></div>
+      <h2 id="g-reg">레지스터</h2>
+      <div class="tbl-wrap"><table class="glossary">
+        <thead><tr><th>용어</th><th>뜻</th><th>처음 나오는 곳</th></tr></thead>
+        <tbody>
+          <tr><td><strong>값의 수명 (lifetime) [a, b), λ</strong></td><td>값이 레지스터 하나를 붙잡아 다른 값이 쓸 수 없는 cycle들. 끝은 완료와 마지막 읽기 가운데 늦은 쪽의 다음 cycle이다.</td><td><a href="ch07-registers.html#lifetime">정의 7.1</a></td></tr>
+          <tr><td><strong>수명 계약: 발행·LEQ·EQ</strong></td><td>수명의 시작을 정하는 규칙. 발행 계약은 발행 cycle부터, LEQ 계약은 발행 다음 cycle부터, EQ 계약은 기록 cycle부터 센다. 같은 스케줄의 레지스터 수가 계약마다 다르다.</td><td><a href="ch07-registers.html#lifetime">정의 7.2</a></td></tr>
+          <tr><td><strong>대기 중인 쓰기 (pending write)</strong></td><td>발행되었지만 아직 기록되지 않은 쓰기.</td><td><a href="ch07-registers.html#eq-cost">정의 7.3</a></td></tr>
+          <tr><td><strong>간섭, 레지스터 압력, MaxLive</strong></td><td>수명이 겹치는 두 값은 간섭한다. 한 cycle에 살아 있는 값의 수가 압력이고, 그 최댓값이 MaxLive다. MaxLive는 필요한 레지스터 수의 하한이다.</td><td><a href="ch07-registers.html#maxlive">정의 7.4</a></td></tr>
+          <tr><td><strong>spill, reload</strong></td><td>값을 메모리로 내보냈다가 다시 읽어 레지스터 압력을 낮추는 것. 값이 완료 cycle에 바로 읽히면 효과가 없다.</td><td><a href="ch07-registers.html#phase">7.3.1절</a></td></tr>
+          <tr><td><strong>단계 순서 문제, prepass·postpass</strong></td><td>두 단계가 서로의 입력을 바꾸어 어느 순서로든 결과를 제한하는 상황. 할당 전에 스케줄하면 prepass, 뒤에 하면 postpass다.</td><td><a href="ch07-registers.html#phase">정의 7.5</a></td></tr>
+          <tr><td><strong>거짓 의존 (false dependence)</strong></td><td>같은 레지스터를 쓴다는 이유만으로 생기는 WAR·WAW.</td><td><a href="ch07-registers.html#phase">정의 7.6</a></td></tr>
+          <tr><td><strong>modulo variable expansion (MVE)</strong></td><td>kernel을 K번 펼쳐 사본마다 값에 다른 레지스터 이름을 주는 변환. 필요한 K는 max⌈λ / II⌉이다.</td><td><a href="ch07-registers.html#modulo">정의 7.8</a></td></tr>
+          <tr><td><strong>rotating register</strong></td><td>반복마다 바뀌는 기준 번호를 더해 물리 레지스터를 고르는 레지스터 파일. kernel을 펼치지 않고 반복마다 다른 레지스터를 쓰게 한다.</td><td><a href="ch07-registers.html#modulo">정의 7.9</a></td></tr>
+          <tr><td><strong>클러스터, clustered VLIW, 클러스터 간 경로</strong></td><td>레지스터 파일과 그것을 직접 쓰는 유닛들의 묶음이 클러스터다. 다른 클러스터의 값은 용량이 제한된 경로나 이동 연산으로 얻는다. TI C6000의 A·B 측과 cross path가 그 예다.</td><td><a href="ch07-registers.html#clusters">정의 7.10</a></td></tr>
+          <tr><td><strong>클러스터 배정 (cluster assignment, partitioning)</strong></td><td>연산마다 실행할 클러스터를 정하는 함수 κ : V → K. 연산이 만든 값은 그 클러스터의 레지스터 파일에 생긴다. 배정은 자원 하한과 순환 하한을 함께 바꾼다.</td><td><a href="ch10-clusters.html#machine">정의 10.2</a></td></tr>
+          <tr><td><strong>이동 연산 (copy), 경로 읽기 (path read), 전달 방식</strong></td><td>다른 클러스터의 값을 옮기는 두 방법. 이동 연산은 경로를 쓰고 지연이 있는 별도의 연산이고, 경로 읽기는 소비자가 발행 cycle에 경로로 피연산자를 직접 읽는 것이다. 클러스터를 건너는 edge마다 고른 방법을 전달 방식이라 한다.</td><td><a href="ch10-clusters.html#machine">정의 10.1, 10.3</a></td></tr>
+          <tr><td><strong>배정된 그래프 (G<sup>κ,μ</sup>)</strong></td><td>배정과 전달 방식에 따라 이동 연산을 넣고 edge 지연과 예약표를 바꾼 의존성 그래프. 클러스터 기계의 스케줄러가 받는 그래프이고, 그 ResMII와 RecMII가 배정의 하한이다(성질 10.1).</td><td><a href="ch10-clusters.html#machine">정의 10.3</a></td></tr>
+          <tr><td><strong>합친 기계 (M̄)</strong></td><td>클러스터마다 같은 유닛을 하나의 자원으로 합치고 경로를 없앤 기계. 그 MII는 모든 배정의 하한이다. 공유 bank처럼 합쳐도 용량이 늘지 않는 자원이 이 하한을 정할 수 있다.</td><td><a href="ch10-clusters.html#bounds">성질 10.2</a></td></tr>
+        </tbody>
+      </table></div>
+      <h2 id="g-regions">분기를 넘는 스케줄링</h2>
+      <div class="tbl-wrap"><table class="glossary">
+        <thead><tr><th>용어</th><th>뜻</th><th>처음 나오는 곳</th></tr></thead>
+        <tbody>
+          <tr><td><strong>관찰 결과 (observation)</strong></td><td>실행이 끝난 뒤의 메모리, 출력의 열, 알린 프로그램 오류 예외의 열. 영역 하나를 볼 때는 그 영역을 떠난 뒤의 코드가 읽는 레지스터의 집합 Out의 값을 더한다. 변환의 옳음은 이것이 같은 것이다.</td><td><a href="ch08-regions.html#blocks">정의 8.1</a></td></tr>
+          <tr><td><strong>제어 흐름 그래프, 완전한 경로, 프로파일</strong></td><td>블록과 제어 edge의 그래프 Γ = (Blk, Arc, b₀), 입구에서 exit까지의 경로, 그리고 edge를 지난 횟수 f와 그로부터 계산한 분기 확률·기대 cycle T̄.</td><td><a href="ch08-regions.html#blocks">정의 8.2, 8.3</a></td></tr>
+          <tr><td><strong>지배, 후지배, 제어 의존</strong></td><td>입구에서 b로 가는 모든 경로가 a를 지나면 a dom b, b에서 출구로 가는 모든 경로가 c를 지나면 c pdom b. 제어 의존은 블록의 실행 여부를 정하는 분기를 이 관계로 적은 것이다.</td><td><a href="ch08-regions.html#motion">정의 8.4, 8.5</a></td></tr>
+          <tr><td><strong>edge에서 살아 있음</strong></td><td>그 edge 뒤의 어떤 경로에서 레지스터를 쓰기 전에 읽는 연산이 있다는 것. 프로그램 순서 위의 말로, 7장의 cycle 위의 수명과 다르다.</td><td><a href="ch08-regions.html#motion">정의 8.6</a></td></tr>
+          <tr><td><strong>영역, trace, 측면 출구·입구, 보정 코드</strong></td><td>한 번에 스케줄하는 블록 집합, 서로 다른 블록의 경로를 이루는 영역, 그 중간에서 나가거나 들어오는 edge, 그리고 trace를 한 블록처럼 스케줄한 뒤 trace 밖 실행의 관찰 결과를 되돌리려 그 edge 위에 넣는 연산.</td><td><a href="ch08-regions.html#trace">정의 8.7, 8.8, 8.9</a></td></tr>
+          <tr><td><strong>superblock, tail duplication</strong></td><td>측면 입구가 없는 trace와, 첫 측면 입구부터 trace 끝까지(꼬리 부분)를 복사해 측면 입구를 사본으로 돌리는 변환. trace는 양쪽 블록에서 가장 굵은 흐름인 edge만 잇는 mutual most likely 규칙(Lowney 외)으로 고른다.</td><td><a href="ch08-regions.html#superblock">정의 8.10, 8.11</a></td></tr>
+          <tr><td><strong>술어 연산, 무효화 범위, if-conversion, hyperblock</strong></td><td>술어가 거짓이면 무효화 범위(타깃 레지스터 쓰기, 메모리 접근, 예외, 자원 점유 가운데 명세가 정한 것)의 효과를 내지 않는 연산, 분기를 술어 생성 연산으로 바꾸어 블록들을 합치는 변환(술어 생성 연산은 자기 술어가 거짓이면 타깃 레지스터에 거짓을 쓴다), 그리고 그렇게 합친, 입구가 한 블록뿐인 술어 블록.</td><td><a href="ch08-regions.html#predication">정의 8.12, 8.13, 8.14</a></td></tr>
+          <tr><td><strong>제어 투기, 데이터 투기</strong></td><td>원래 실행될지 정해지기 전에 연산을 실행하는 것과, may-alias인 store보다 load를 먼저 실행한 뒤 주소 겹침을 검사해 겹쳤으면 load와 그 값에 기대어 먼저 실행한 연산을 다시 실행하는 것.</td><td><a href="ch08-regions.html#speculation">정의 8.15, 8.16</a></td></tr>
+          <tr><td><strong>인스턴스열 (instance sequence)</strong></td><td>루프의 반복 수를 고정하고 모든 반복의 연산 실행(인스턴스)을 원래 순서로 늘어놓은 직선 코드. 루프의 의존과 변환의 합법성을 이 위에서 정한다.</td><td><a href="ch09-loops.html#instances">정의 9.1, 9.3</a></td></tr>
+          <tr><td><strong>loop versioning, 버전 조건</strong></td><td>루프 앞에서 계산하는 조건 φ가 참이면 일부 의존 edge를 지우거나 거리를 늘린 그래프로 스케줄한 빠른 판을, 거짓이면 안전한 판을 실행하는 변환과 그 조건.</td><td><a href="ch09-loops.html#versioning">정의 9.5</a></td></tr>
+          <tr><td><strong>루프의 데이터 투기, 복구 모델</strong></td><td>load를 앞 반복의 store보다 먼저 실행하고 반복마다 검사하는 변환과, 검사가 처음 실패한 반복부터 진행 중인 반복을 버리고 안전한 판으로 다시 실행하는 규칙.</td><td><a href="ch09-loops.html#speculation">정의 9.6</a></td></tr>
+          <tr><td><strong>unroll-and-jam</strong></td><td>2중 루프의 바깥 반복 U개를 묶어 그 안쪽 루프들을 하나로 합치는 변환. 같은 묶음 안에 순서가 뒤집히는 의존 쌍이 없을 때만 합법이고, 그 조건은 U에 달려 있다.</td><td><a href="ch09-loops.html#unroll-jam">정의 9.7, 성질 9.5</a></td></tr>
+          <tr><td><strong>반복 사이의 중복 load 제거 (scalar replacement)</strong></td><td>d 반복 앞의 store가 쓰거나 load가 읽은 값을 다시 읽는 load를 지우고 그 값을 레지스터로 넘기는 변환. 처음 d 반복의 값은 루프 앞의 load가 읽으며, 그 주소에 인스턴스열에서 먼저 쓰는 store(같은 반복의 것 포함)가 없어야 한다.</td><td><a href="ch09-loops.html#scalar">정의 9.8</a></td></tr>
+          <tr><td><strong>back-substitution</strong></td><td>점화식 acc<sub>i</sub> = acc<sub>i−1</sub> ⊕ a를 acc<sub>i</sub> = acc<sub>i−U</sub> ⊕ a<sup>(U)</sup>로 바꾸어 순환의 거리 합을 U배로 늘리는 변환. ⊕의 결합법칙이 필요하다.</td><td><a href="ch09-loops.html#scalar">정의 9.9</a></td></tr>
+        </tbody>
+      </table></div>
+      <h2 id="g-accel">가속기와 비동기 실행</h2>
+      <div class="tbl-wrap"><table class="glossary">
+        <thead><tr><th>용어</th><th>뜻</th><th>처음 나오는 곳</th></tr></thead>
+        <tbody>
+          <tr><td><strong>작업 (task), 엔진</strong></td><td>DMA·텐서·벡터 같은 엔진 하나에서 정해진 시간 동안 실행되는 큰 단위의 연산.</td><td><a href="ch12-tiles.html#tasks">정의 12.1</a></td></tr>
+          <tr><td><strong>타일 시작 간격 II<sub>tile</sub></strong></td><td>모든 타일이 같은 offset으로 II마다 시작하는 타일 스케줄의 간격.</td><td><a href="ch12-tiles.html#tile-ii">정의 12.2</a></td></tr>
+          <tr><td><strong>데이터 준비 의존, 버퍼 재사용 의존</strong></td><td>같은 타일 안에서 값이 준비되기를 기다리는 edge와, 버퍼 B개를 돌려 쓸 때 앞 값을 다 읽은 뒤에 같은 자리에 쓰게 하는 거리 B의 edge.</td><td><a href="ch12-tiles.html#buffers">정의 12.3, 12.4</a></td></tr>
+          <tr><td><strong>보유 시간 (hold time)</strong></td><td>타일의 값이 버퍼를 차지하는 시간. 첫 쓰기의 발행부터 마지막 읽기의 완료까지다.</td><td><a href="ch12-tiles.html#buffers">정의 12.5</a></td></tr>
+          <tr><td><strong>DMA, scratchpad</strong></td><td>엔진과 독립적으로 메모리를 옮기는 장치와, 캐시 없이 소프트웨어가 관리하는 칩 안의 SRAM. 각 접근의 지연 보장은 bank·포트·메모리 응답에 관한 기계 계약으로 확인한다.</td><td><a href="ch01-ilp.html#premises">1.5절</a></td></tr>
+          <tr><td><strong>명목·실제·최악 지연</strong></td><td>컴파일러가 계획에 쓰는 지연, 어떤 실행에서 실제로 걸린 지연, 하드웨어 계약이 허용하는 모든 실행에서 실제 지연 이상인 값 가운데 가장 작은 것.</td><td><a href="ch13-async.html#jitter">정의 13.1</a></td></tr>
+          <tr><td><strong>완료 토큰, flag</strong></td><td>작업이 끝나 그 쓰기가 보인다는 사건과, 그것을 하드웨어로 구현한 신호. 의존을 시각 대신 신호로 지킨다.</td><td><a href="ch13-async.html#three-answers">정의 13.3</a></td></tr>
+          <tr><td><strong>정적 블록, 진입 조건</strong></td><td>offset을 컴파일러가 정하고 시작 cycle만 실행 중에 정해지는 연산 묶음과, 그 블록이 실행되는 동안 성립해야 하는 네 조건(입력 준비, 출력 공간, 내부 자원, 알려진 파이프라인 상태).</td><td><a href="ch13-async.html#static-block">정의 13.4, 13.5</a></td></tr>
+          <tr><td><strong>교착, 안전성, 진행성</strong></td><td>끝나지 않은 명령이 있는데 상태가 더 바뀌지 않는 상태가 교착이다. 안전성은 아직 완료되어 보이지 않은 값을 읽지 않고, 아직 읽힐 값을 덮어쓰지 않으며, 같은 버퍼의 쓰기가 프로그램 순서대로 완료되는 성질, 진행성은 모든 명령이 결국 끝나는 성질이다.</td><td><a href="ch13-async.html#safety-progress">정의 13.6–13.8</a></td></tr>
+        </tbody>
+      </table></div>
+      <h2 id="g-verify">검증과 최적성</h2>
+      <div class="tbl-wrap"><table class="glossary">
+        <thead><tr><th>용어</th><th>뜻</th><th>처음 나오는 곳</th></tr></thead>
+        <tbody>
+          <tr><td><strong>독립 검사기, 신뢰 기반</strong></td><td>스케줄러와 따로 (D)와 (R)을 판정하는 함수와, 그 판정이 옳으려면 참이어야 하지만 검사하지 않는 가정들.</td><td><a href="ch14-trust.html#separate">정의 14.1, 14.2</a></td></tr>
+          <tr><td><strong>translation validation</strong></td><td>번역기를 미리 증명하는 대신 번역할 때마다 결과가 입력의 의미를 보존하는지 검사하는 방법.</td><td><a href="ch14-trust.html#tv">정의 14.5</a></td></tr>
+          <tr><td><strong>하한, 최적, 간격 (gap)</strong></td><td>모든 합법 스케줄의 비용 이하인 값, 그보다 나은 해가 없는 해, 그리고 가진 해의 완료 시간 U와 증명된 하한 L로 잰 비율 (U − L) / U.</td><td><a href="ch14-trust.html#bounds">정의 14.6</a></td></tr>
+          <tr><td><strong>optimal, feasible, infeasible, unknown</strong></td><td>정확 탐색 결과의 네 상태. 예산이 바닥나도 해를 가졌으면 feasible이고, 해도 불가능 증명도 없으면 "불가능"이 아니라 "모름"(unknown)이다.</td><td><a href="ch14-trust.html#exact">정의 14.8</a></td></tr>
+        </tbody>
+      </table></div>
+    </article>
+  </main>
+</div>
+<script src="assets/refs.js"></script>
+<script src="assets/cite-index.js"></script>
+<script src="assets/course.js"></script>
+<script src="assets/engine-core.js"></script>
+<script src="assets/engine-accel.js"></script>
+<script src="assets/w-core.js"></script>
+<script src="assets/w-accel.js"></script>
+</body>
+</html>

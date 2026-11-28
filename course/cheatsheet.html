@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>한 장 요약 · VLIW 컴파일러</title>
+<link rel="stylesheet" href="assets/course.css">
+<link rel="stylesheet" href="assets/w-core.css">
+<link rel="stylesheet" href="assets/w-accel.css">
+<style>
+  .cs-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: .9rem; margin: 1.2rem 0; }
+  .cs-card { border: 1px solid var(--line-2); border-radius: var(--radius); background: var(--surface); padding: .8rem 1rem; font-size: 15px; line-height: 1.55; }
+  .cs-card h3 { margin: 0 0 .4rem; font-size: 1rem; display: flex; justify-content: space-between; gap: .5rem; }
+  .cs-card h3 a { font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .cs-card .f { font-family: var(--mono); font-size: 13.5px; background: var(--surface-2); border-radius: 6px; padding: .35rem .55rem; margin: .35rem 0; white-space: pre-wrap; }
+  .cs-card ul { margin: .3rem 0; padding-left: 1.1rem; }
+  .cs-card li { margin: .15rem 0; }
+  @media (min-width: 1280px) { .book .cs-wide { width: min(66rem, calc(100vw - 17rem - 6rem)); position: relative; left: 50%; transform: translateX(-50%); } }
+</style>
+<meta name="book-source-commit" content="76933671f1b8ea76f4538c73a38dd5d4045189b3"></head>
+<body>
+<div class="layout">
+  <aside class="sidebar" aria-label="목차"></aside>
+  <button class="menu-btn" type="button" aria-label="목차 열기">☰ 목차</button>
+  <main>
+    <article class="content book">
+      <div class="chapter-no">참고</div>
+      <h1>한 장 요약</h1>
+      <p>책 전체의 정의, 하한, 알고리즘과 실행 예제의 숫자를 한곳에 모았다. 처음 읽을 때는 지도로, 다 읽은 뒤에는 복습용으로 쓴다. 각 칸의 오른쪽 위 링크가 자세히 다루는 장이다.</p>
+
+      <h2 id="flow">책의 흐름</h2>
+      <figure class="diagram wide">
+        <svg viewBox="0 0 980 230" role="img" aria-label="기계 모델·의존·스케줄·저장 공간 뒤에 일반 VLIW 확장과 가속기, 검증을 잇는 책의 흐름">
+          <defs><marker id="cs-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="var(--ink-2)"/></marker></defs>
+          <g font-size="13">
+            <rect class="box" x="10" y="20" width="140" height="62" rx="8"/><text x="80" y="45" text-anchor="middle" font-weight="700">기계 모델</text><text x="80" y="66" text-anchor="middle" class="muted" font-size="12">ℓ, ρ, c · 1–3장</text>
+            <rect class="box" x="175" y="20" width="140" height="62" rx="8"/><text x="245" y="45" text-anchor="middle" font-weight="700">의존성 그래프</text><text x="245" y="66" text-anchor="middle" class="muted" font-size="12">G, ℓ(u,v), d · 4장</text>
+            <rect class="box" x="340" y="20" width="150" height="62" rx="8"/><text x="415" y="45" text-anchor="middle" font-weight="700">스케줄</text><text x="415" y="66" text-anchor="middle" class="muted" font-size="12">블록 5장 · 루프 6장</text>
+            <rect class="box" x="515" y="20" width="140" height="62" rx="8"/><text x="585" y="45" text-anchor="middle" font-weight="700">저장 공간</text><text x="585" y="66" text-anchor="middle" class="muted" font-size="12">수명·MaxLive · 7장</text>
+            <rect class="box" x="680" y="20" width="140" height="62" rx="8"/><text x="750" y="45" text-anchor="middle" font-weight="700">가속기</text><text x="750" y="66" text-anchor="middle" class="muted" font-size="12">타일·flag · 12–13장</text>
+            <rect class="box" x="845" y="20" width="125" height="62" rx="8"/><text x="907" y="45" text-anchor="middle" font-weight="700">검증</text><text x="907" y="66" text-anchor="middle" class="muted" font-size="12">검사·최적 · 14장</text>
+          </g>
+          <g class="arrow" stroke-width="1.5"><path d="M150 51 L171 51" marker-end="url(#cs-ah)"/><path d="M315 51 L336 51" marker-end="url(#cs-ah)"/><path d="M490 51 L511 51" marker-end="url(#cs-ah)"/><path d="M655 51 L676 51" marker-end="url(#cs-ah)"/><path d="M820 51 L841 51" marker-end="url(#cs-ah)"/></g>
+          <g font-size="12.5" class="muted">
+            <text x="80" y="118" text-anchor="middle">무엇을 언제</text><text x="80" y="135" text-anchor="middle">붙잡는가</text>
+            <text x="245" y="118" text-anchor="middle">무엇이 무엇을</text><text x="245" y="135" text-anchor="middle">기다리는가</text>
+            <text x="415" y="118" text-anchor="middle">(D)·(R)을 지키며</text><text x="415" y="135" text-anchor="middle">T 또는 II를 줄인다</text>
+            <text x="585" y="118" text-anchor="middle">일찍 시작한 값을</text><text x="585" y="135" text-anchor="middle">어디에 둘까</text>
+            <text x="750" y="118" text-anchor="middle">엔진·버퍼·지연을</text><text x="750" y="135" text-anchor="middle">모르는 작업</text>
+            <text x="907" y="118" text-anchor="middle">맞는가, 좋은가</text>
+          </g>
+          <text x="490" y="176" text-anchor="middle" font-size="12.5" class="muted">같은 원리가 한 층 위에서 반복된다: 유닛 → 엔진, 레지스터 → 버퍼, 명령어 → 타일 작업, cycle → 블록 시작 T_B</text>
+        <rect class="box" x="250" y="176" width="470" height="40" rx="6"/><text x="485" y="202" text-anchor="middle" font-size="14" fill="currentColor">일반 VLIW 확장 · 분기·루프 변환·클러스터·ISA · 8–11장</text></svg>
+        <figcaption>그림 S.1 책의 흐름. 앞 칸의 결과가 뒤 칸의 입력이 된다.</figcaption>
+      </figure>
+
+      <h2 id="model">기계 모델과 합법성</h2>
+      <div class="cs-grid cs-wide">
+        <div class="cs-card"><h3>지연과 점유 <a href="ch02-machine.html">2장</a></h3>
+          <ul><li>소스 레지스터(src)의 값을 읽고 타깃 레지스터(dst)에 결과를 기록한다. 발행·기록은 사건, 지연은 간격이다.</li><li><b>지연</b> ℓ(v): 발행부터 결과를 읽을 수 있는 첫 cycle까지.</li><li><b>점유</b>: 자원을 붙잡는 cycle. 처리량을 정한다.</li><li>같은 cycle에서는 쓰기 뒤 읽기(이 책의 규칙).</li></ul></div>
+        <div class="cs-card"><h3>예약표와 합법성 <a href="ch02-machine.html">2장</a></h3>
+          <div class="f">(D) σ(v) ≥ σ(u) + ℓ(u,v)      모든 (u,v) ∈ E
+(R) Σ_v ρ_v(r, t − σ(v)) ≤ c(r)  모든 r, t
+T = max_v (σ(v) + ε(v))</div>
+          <ul><li>합법성은 시간과 자원만 말한다. 의미 보존은 E가 의존을 빠짐없이 담았는지에 달렸다.</li></ul></div>
+        <div class="cs-card"><h3>하드웨어 계약 <a href="ch03-contract.html">3장</a></h3>
+          <ul><li>노출 파이프라인: 틀린 시간 → 틀린 값일 수 있음. 인터록: 틀린 시간 → 멈춤(하드웨어가 검사하는 hazard에 한함, 성질 3.1).</li><li>stall: 발행만 멈춤 vs 기계 전체 동결(상대 시간 보존).</li><li>EQ: 정확히 ℓ에 기록. LEQ: 발행 다음 cycle부터 ℓ까지 아무 때나(이 책의 가정).</li><li>인코딩: nop, wait-N, stop bit, mask, template.</li></ul></div>
+      </div>
+
+      <h2 id="bounds">하한</h2>
+      <div class="cs-grid cs-wide">
+        <div class="cs-card"><h3>블록의 하한 <a href="ch04-deps.html">4장</a></h3>
+          <div class="f">경로:  T ≥ max_v h(v)          (h = extent를 포함한 높이)
+자원:  T ≥ max_r ⌈D(r) / c(r)⌉</div>
+          <ul><li>두 하한의 최댓값(성질 4.5)이 최적에 못 미칠 수 있다. 경로와 자원을 한 자원 위에서 섞은 하한은 더 강할 수 있다(greedy-trap: 6 → 7, 성질 14.2).</li></ul></div>
+        <div class="cs-card"><h3>루프의 하한 <a href="ch06-modulo.html">6장</a></h3>
+          <div class="f">σ(v, k) = s(v) + k·II
+s(v) − s(u) ≥ ℓ(u,v) − d(u,v)·II
+ResMII = max_r ⌈수요(r) / c(r)⌉
+RecMII = max_C ⌈L(C) / D(C)⌉
+II ≥ MII = max(ResMII, RecMII)</div></div>
+        <div class="cs-card"><h3>타일 파이프라인 <a href="ch12-tiles.html">12장</a></h3>
+          <div class="f">II_tile ≥ max_엔진 (타일당 점유의 합)
+B ≥ ⌈H / II_tile⌉   (H = 버퍼 보유 시간)</div>
+          <ul><li>공유 자원은 점유를 더한다: L/S가 DMA 하나를 쓰면 4 + 3 = 7.</li></ul></div>
+      </div>
+
+      <h2 id="algorithms">알고리즘</h2>
+      <div class="cs-grid cs-wide">
+        <div class="cs-card"><h3>List scheduling <a href="ch05-list.html">5장</a></h3>
+          <ul><li>매 cycle, 준비된 연산(선행 연산 발행 + 지연 경과)을 우선순위 순으로 자원이 허락하는 만큼 배치.</li><li>non-delay 스케줄만 만든다. 최적이 아닐 수 있다(greedy-trap: 8 vs 최적 7).</li><li>자원 검사는 예약표 또는 미리 만든 자동기계(DFA).</li></ul></div>
+        <div class="cs-card"><h3>Modulo scheduling <a href="ch06-modulo.html">6장</a></h3>
+          <ul><li>II = max(1, MII)부터 시작해, 실패하면 II를 늘린다(Rau의 IMS: 예산과 축출).</li><li>MRT: 자원 × (cycle mod II).</li><li>코드 생성: prologue · kernel · epilogue, MVE 또는 회전 레지스터.</li></ul></div>
+        <div class="cs-card"><h3>정확한 탐색 <a href="ch14-trust.html">14장</a></h3>
+          <ul><li>하한에서 horizon을 하나씩 늘리며 가능성 판정, 또는 time-indexed 정수 계획(ILP)·CP·SAT.</li><li>결과 상태를 구분: optimal / feasible / infeasible / unknown. 예산이 바닥나도 해가 있으면 feasible, 해도 불가능 증명도 없으면 unknown.</li></ul></div>
+      </div>
+
+      <h2 id="storage">저장 공간</h2>
+      <div class="cs-grid cs-wide">
+        <div class="cs-card"><h3>수명 계약 세 가지 <a href="ch07-registers.html">7장</a></h3>
+          <div class="f">발행 [σ(v),       max(완료, 마지막 사용)+1)
+LEQ  [σ(v)+1,     max(완료, 마지막 사용)+1)
+EQ   [σ(v)+ℓ(v),  max(완료, 마지막 사용)+1)</div>
+          <ul><li>상수 곱-덧셈 II=1: 9 / 6 / 3개. 차이는 "결과가 언제 기록되는가"의 약속.</li></ul></div>
+        <div class="cs-card"><h3>MaxLive와 MVE <a href="ch07-registers.html">7장</a></h3>
+          <div class="f">직선 코드: 필요한 레지스터 = 최대 동시 생존 수
+루프: MaxLive ≥ ⌈Σ_v λ(v) / II⌉
+MVE 배수 = max_v ⌈λ(v) / II⌉</div></div>
+        <div class="cs-card"><h3>버퍼 = 한 층 위의 레지스터 <a href="ch12-tiles.html">12장</a></h3>
+          <ul><li>데이터 준비 edge: L(k) → T(k) → V(k) → S(k).</li><li>버퍼 재사용 edge: T(k) → L(k+B), S(k) → T(k+B). 빠지면 값을 덮어쓴다.</li></ul></div>
+      </div>
+
+      <h2 id="general-vliw">일반 VLIW 확장 · 8–11장</h2>
+      <div class="cs-grid cs-wide"><div class="cs-card"><h3>분기·루프 변환 <a href="ch08-regions.html">8장</a> · <a href="ch09-loops.html">9장</a></h3><ul><li>코드 이동은 경로별 부작용까지 보존한다(8장).</li><li>버전 조건·투기 검사·펼친 반복 순서가 의존을 보존해야 한다(9장).</li></ul></div><div class="cs-card"><h3>클러스터·ISA <a href="ch10-clusters.html">10장</a> · <a href="ch11-isa.html">11장</a></h3><ul><li>피연산자 위치와 이동을 그래프·자원에 포함한다(10장).</li><li>분기 지연 − 1 = 지연 슬롯 수. hardware loop와 kernel-only는 구분한다(11장).</li><li>인코딩·데이터 지연·자원 계약은 별도로 확인한다.</li></ul></div></div>
+      <h2 id="async">가변 지연과 진행성</h2>
+      <div class="cs-grid cs-wide">
+        <div class="cs-card"><h3>정적 블록 + 완료 flag <a href="ch13-async.html">13장</a></h3>
+          <div class="f">start(v) = T_B + δ(v)
+T_B = max(필요한 flag들, 앞 블록과 내부 자원이 겹치지 않는 첫 cycle)</div>
+          <ul><li>지연이 바뀌면 T_B만 움직이고 δ는 그대로. 블록 안의 stall은 기계 전체 동결이어야 한다.</li></ul></div>
+        <div class="cs-card"><h3>유한 큐와 교착 <a href="ch13-async.html">13장</a></h3>
+          <ul><li>의존 그래프에 cycle이 없어도 FIFO 깊이와 투입 순서 때문에 멈출 수 있다(A0 waits B0, A1, B0, 깊이 1).</li><li>안전성(틀린 값을 읽지 않음)과 진행성(언젠가 끝남)은 따로 증명한다.</li></ul></div>
+      </div>
+
+      <h2 id="trust">검증과 최적성</h2>
+      <div class="cs-grid cs-wide">
+        <div class="cs-card"><h3>검사기의 책임 <a href="ch14-trust.html">14장</a></h3>
+          <ul><li>스케줄러와 검사기를 분리한다. 검사기는 결과로부터 점유를 다시 만든다.</li><li>실행 구간 겹침 검사 ≠ 값 수명 검사(버퍼를 덮어쓰는 gap 예).</li><li>translation validation: 신뢰하지 않는 최적화의 결과를 번역마다 검사. 검사기의 정확성까지 증명하면 검증된 검사기.</li></ul></div>
+      </div>
+
+      <h2 id="numbers">실행 예제의 숫자</h2>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th>예제</th><th>설정</th><th class="num">결과</th><th>장</th></tr></thead>
+        <tbody>
+          <tr><td>상수 곱-덧셈 N=8</td><td>순차 / 겹침</td><td class="num">56 / 14</td><td>1</td></tr>
+          <tr><td>상수 곱-덧셈 N=8</td><td>곱셈 지연 5 / 점유 3</td><td class="num">16 / 28</td><td>2</td></tr>
+          <tr><td>상수 곱-덧셈 N=12</td><td>x·y 같은 bank</td><td class="num">24</td><td>2</td></tr>
+          <tr><td>ISA 선택, 상수 곱-덧셈 N=8</td><td>기본형 연산 8·II 4 / 확장형 연산 4·II 1</td><td class="num">35 / 14</td><td>11</td></tr>
+          <tr><td>greedy-trap</td><td>하한 / list / 최적</td><td class="num">6 / 8 / 7</td><td>5, 14</td></tr>
+          <tr><td>상수 곱-덧셈 루프</td><td>II: 기본 / 같은 bank / 곱셈 점유 3</td><td class="num">1 / 2 / 3</td><td>6</td></tr>
+          <tr><td>반복 의존 루프</td><td>R(k) → R(k+1), 지연 3, 거리 1의 RecMII</td><td class="num">3</td><td>6</td></tr>
+          <tr><td>상수 곱-덧셈 레지스터</td><td>발행 / LEQ / EQ</td><td class="num">9 / 6 / 3</td><td>7</td></tr>
+          <tr><td>타일 6개</td><td>기본 / DMA 공유 / 버퍼 1개</td><td class="num">45 / 49 / 70</td><td>12</td></tr>
+          <tr><td>타일 6개</td><td>DMA 지연 흔들림, 완료 토큰 (표 13.1의 지연 표본)</td><td class="num">64</td><td>13</td></tr>
+          <tr><td>admission 큐</td><td>깊이 1 / 깊이 2</td><td class="num">교착 / 3</td><td>13</td></tr>
+        </tbody>
+      </table></div>
+      <p>고정 지연 예제의 숫자는 각 장의 계산과 시간표를 따른다. 지연이 흔들리는 예의 64 cycle은 13장 표 13.1의 지연 표본에 대한 결과이며, 13장 위젯의 표 13.1 고정 표본으로 재현된다. 위젯의 난수 모드는 별도의 난수 생성기를 사용하며 seed 7에서 토큰 실행이 58이다.</p>
+    </article>
+  </main>
+</div>
+<script src="assets/refs.js"></script>
+<script src="assets/cite-index.js"></script>
+<script src="assets/course.js"></script>
+<script src="assets/engine-core.js"></script>
+<script src="assets/engine-accel.js"></script>
+<script src="assets/w-core.js"></script>
+<script src="assets/w-accel.js"></script>
+</body>
+</html>

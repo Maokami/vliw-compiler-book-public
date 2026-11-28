@@ -1,0 +1,69 @@
+/* VLIW course — accelerator widgets (tiles, blockflag, queues).
+ * Widget-specific only; every color goes through a token from course.css. */
+
+/* ---------- shared ---------- */
+.widget .acc-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; padding: .15rem .5rem; border: 1px dashed var(--line-2); border-radius: 8px; }
+.widget .acc-group-label { font-size: 13px; color: var(--ink-3); font-weight: 600; }
+.widget input[type=number].acc-dur { width: 3.4rem; }
+.widget button[hidden] { display: none; }
+.widget .acc-scroll { overflow-x: auto; margin: .3rem 0 .4rem; }
+.widget .acc-scroll svg { display: block; max-width: none; }
+.widget .acc-dim { color: var(--ink-3); }
+
+.widget .acc-legend { display: flex; flex-wrap: wrap; gap: .3rem 1rem; font-size: 13px; color: var(--ink-2); margin: .2rem 0 .6rem; }
+.widget .acc-key { display: inline-flex; align-items: center; gap: .35rem; }
+.widget .acc-swatch { display: inline-block; width: .95rem; height: .75rem; border-radius: 3px; background: var(--surface-2); border: 1px solid var(--line-2); }
+.widget .acc-swatch-bad { background: transparent; border: 2px dashed var(--bad); }
+.widget .acc-swatch-jit { background: var(--c-dma); opacity: .4; }
+
+/* ---------- tiles: check panel ---------- */
+.widget .acc-checkpanel { border-top: 1px solid var(--line); padding-top: .5rem; }
+.widget .acc-checks { list-style: none; margin: 0; padding: 0; }
+.widget .acc-checks li { display: grid; grid-template-columns: 1.3rem minmax(9rem, max-content) 1fr; gap: .1rem .6rem; align-items: baseline; padding: .22rem 0; margin: 0; border-bottom: 1px dotted var(--line); }
+.widget .acc-checks li:last-child { border-bottom: 0; }
+.widget .acc-mark { font-weight: 700; text-align: center; }
+.widget .acc-msg { font-size: 14px; color: var(--ink-2); overflow-wrap: anywhere; }
+.widget .acc-msg.is-bad { font-family: var(--mono); font-size: 13px; color: var(--ink); }
+@media (max-width: 560px) {
+  .widget .acc-checks li { grid-template-columns: 1.3rem 1fr; }
+  .widget .acc-checks .acc-msg { grid-column: 2; }
+}
+
+/* ---------- blockflag: table ---------- */
+.widget .acc-tbl { font-size: 13.5px; }
+.widget .acc-tbl th, .widget .acc-tbl td { padding: .25rem .55rem; white-space: nowrap; }
+.widget .acc-tbl tr.acc-row-bad td { background: var(--warn-bg); }
+.widget .acc-violations { margin: .4rem 0; padding-left: 1.2rem; font-size: 14px; }
+
+/* ---------- queues ---------- */
+.widget .q-head { font-size: 13px; font-weight: 700; color: var(--ink-3); margin-right: .3rem; }
+.widget .q-stream, .widget .q-donebox { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin: .4rem 0 .7rem; }
+.widget .q-cmd {
+  display: inline-flex; flex-direction: column; align-items: center; min-width: 3rem; padding: .15rem .45rem;
+  border: 1px solid var(--line-2); border-radius: 6px; background: var(--surface-2); line-height: 1.25;
+  font-family: var(--mono); font-size: 13px;
+}
+.widget .q-cmd small { font-size: 11.5px; color: var(--ink-3); }
+.widget .q-cmd.is-wait { border-style: dashed; background: var(--surface); }
+.widget .q-cmd.is-queued { border-color: var(--accent); background: var(--accent-soft); }
+.widget .q-cmd.is-run { border-color: var(--key); background: var(--key-bg); box-shadow: 0 0 0 1px var(--key) inset; }
+.widget .q-cmd.is-done { border-color: var(--ok); background: var(--try-bg); color: var(--ink-2); }
+.widget .q-pc { font-size: 12.5px; font-weight: 700; color: var(--accent); padding: 0 .1rem; }
+.widget .q-pc.is-blocked { color: var(--bad); }
+.widget .q-pc.is-done { color: var(--ink-3); }
+
+.widget .q-engines { display: flex; flex-wrap: wrap; gap: .7rem; margin: .2rem 0 .6rem; }
+.widget .q-engine { border: 1px solid var(--line-2); border-radius: 8px; padding: .45rem .6rem; background: var(--surface); min-width: 12rem; }
+.widget .q-engine-name { font-weight: 700; font-size: 14px; margin-bottom: .25rem; }
+.widget .q-row { display: flex; align-items: center; gap: .5rem; margin: .2rem 0; }
+.widget .q-lbl { width: 2.4rem; font-size: 12.5px; color: var(--ink-3); }
+.widget .q-fifo { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border: 1px solid var(--line-2); border-radius: 5px; background: var(--surface-2); }
+.widget .q-slot {
+  display: inline-block; min-width: 2.4rem; text-align: center; padding: .05rem .3rem; border-radius: 3px;
+  font-family: var(--mono); font-size: 13px; background: var(--accent-soft); border: 1px solid var(--accent);
+}
+.widget .q-slot.is-empty { background: var(--surface); border: 1px dashed var(--line-2); color: var(--ink-3); }
+.widget .q-run { font-family: var(--mono); font-size: 13px; padding: .05rem .4rem; border-radius: 4px; background: var(--key-bg); border: 1px solid var(--key); }
+.widget .q-run.is-empty { background: transparent; border: 1px dashed var(--line-2); color: var(--ink-3); font-family: var(--font); }
+.widget .q-wait { font-size: 13px; margin-top: .2rem; color: var(--warn); }
+.widget .w-log .is-cur { background: var(--accent-soft); font-weight: 700; }

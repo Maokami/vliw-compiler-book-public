@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>참고문헌 · VLIW 컴파일러</title>
+<link rel="stylesheet" href="assets/course.css">
+<link rel="stylesheet" href="assets/w-core.css">
+<link rel="stylesheet" href="assets/w-accel.css">
+<meta name="book-source-commit" content="76933671f1b8ea76f4538c73a38dd5d4045189b3"></head>
+<body>
+<div class="layout">
+  <aside class="sidebar" aria-label="목차"></aside>
+  <button class="menu-btn" type="button" aria-label="목차 열기">☰ 목차</button>
+  <main>
+    <article class="content book">
+      <div class="chapter-no">참고</div>
+      <h1>참고문헌</h1>
+      <p>이 책이 인용한 모든 출처를 종류별로 모았다. 항목마다 이 책에서 그 출처를 쓰는 목적, 서지 정보와 링크를 언제 어떻게 확인했는지, 그리고 본문에서 인용한 곳을 적었다. "확인: 아직 검증하지 않음"이 붉게 표시된 항목은 서지 정보나 링크를 원문과 대조하지 못한 것이다.</p>
+
+      <h2 id="review">출처를 검토하는 방법</h2>
+      <ol>
+        <li>본문의 인용 표시 [n, 위치]에 마우스를 올리면 서지와 원문의 위치(절, 쪽, 표, 소스 파일과 함수)가 뜬다. 원문의 그 위치를 열어 본문의 문장과 대조한다.</li>
+        <li>아래 목록의 "인용한 곳"에서 한 출처를 쓰는 모든 문장으로 갈 수 있다. 한 출처가 바뀌거나 철회되면 이 목록으로 영향 범위를 찾는다.</li>
+        <li>예제 기계의 숫자는 본문의 계산·시간표와 비교한다. 위젯의 실행 결과와 논문의 저자 보고 수치는 근거를 구분한다.</li>
+        <li>구조 검사는 <code>python3 course/tests/check_pages.py</code>로 한다. 모르는 출처 키와 참고문헌 자리가 빠진 장을 실패로 보고한다. 외부 링크의 응답은 <code>python3 course/tools/check_links.py</code>로 확인한다(네트워크 필요).</li>
+        <li>출처 데이터는 <code>course/assets/refs.js</code> 한 파일에 있다. 항목을 고치면 <code>python3 course/tools/build_index.py</code>로 "인용한 곳" 색인을 다시 만든다.</li>
+      </ol>
+
+      <h2 id="all">전체 목록</h2>
+      <div class="bibliography-all"></div>
+    </article>
+  </main>
+</div>
+<script src="assets/refs.js"></script>
+<script src="assets/cite-index.js"></script>
+<script src="assets/course.js"></script>
+<script src="assets/engine-core.js"></script>
+<script src="assets/engine-accel.js"></script>
+<script src="assets/w-core.js"></script>
+<script src="assets/w-accel.js"></script>
+</body>
+</html>
