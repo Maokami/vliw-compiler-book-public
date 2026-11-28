@@ -74,6 +74,15 @@
   function blockFor(node) {
     return (node?.nodeType === 1 ? node : node?.parentElement)?.closest('[data-passage]');
   }
+  function quoteText(fragment) {
+    for (const index of fragment.querySelectorAll('sub, sup')) {
+      const prefix = index.tagName === 'SUB' ? '_' : '^';
+      index.replaceWith(prefix + '(' + index.textContent + ')');
+    }
+    for (const lineBreak of fragment.querySelectorAll('br')) lineBreak.replaceWith('\n');
+    for (const block of fragment.querySelectorAll('p, li, pre, figcaption')) block.after('\n');
+    return fragment.textContent.trim();
+  }
   function choose(block, quote, end = block) {
     const url = new URL(location.pathname, location.origin);
     url.hash = block === end && block.id ? block.id : block.dataset.passage;
@@ -98,8 +107,9 @@
     const range = current.getRangeAt(0);
     const start = blockFor(range.startContainer);
     const end = blockFor(range.endContainer);
-    if (start && end && article.contains(start) && article.contains(end) && current.toString().trim()) {
-      choose(start, current.toString(), end);
+    if (start && end && article.contains(start) && article.contains(end)) {
+      const quote = quoteText(range.cloneContents());
+      if (quote) choose(start, quote, end);
     }
   }
   document.addEventListener('selectionchange', selectionChanged);
@@ -129,7 +139,7 @@
     if (!block) return;
     event.preventDefault();
     stopPicking();
-    choose(block, block.innerText);
+    choose(block, quoteText(block.cloneNode(true)));
     copyLink.focus({ preventScroll: true });
   }
   article.addEventListener('click', event => {
