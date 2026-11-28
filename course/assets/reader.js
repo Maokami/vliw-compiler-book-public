@@ -6,6 +6,7 @@
 
   const revision = document.querySelector('meta[name="book-source-commit"]').content;
   const repo = tools.dataset.repo;
+  const tag = '[' + tools.dataset.chapter + ']';
   const passages = [...article.querySelectorAll('[data-passage]')];
   const focusable = passages.filter(passage => !passage.hasAttribute('tabindex'));
   let picking = false;
@@ -81,10 +82,10 @@
     const context = quoted + '\n\n' + url.href + '\n원고 리비전 ' + revision;
     selection = { url: url.href, context };
     question.href = repo + '/discussions/new?' + new URLSearchParams({
-      category: 'q-a', title: '[' + title + '] ', body: context + '\n\n질문\n',
+      category: 'q-a', title: tag + ' ', body: title + '\n\n' + context + '\n\n질문\n',
     });
     correction.href = repo + '/issues/new?' + new URLSearchParams({
-      template: 'correction.md', title: '[' + title + '] ', body: context + '\n\n제안하는 변경과 이유\n',
+      template: 'correction.md', title: tag + ' ', body: title + '\n\n' + context + '\n\n제안하는 변경과 이유\n',
     });
     fallback.hidden = true;
     status.textContent = '';
@@ -168,4 +169,40 @@
   }
   reveal();
   window.addEventListener('hashchange', reveal);
+
+  const discussionPanel = document.querySelector('#chapter-discussion');
+  const questions = document.querySelector('#chapter-questions');
+  const questionStatus = document.querySelector('#chapter-questions-status');
+  const refresh = document.querySelector('#refresh-questions');
+  refresh.hidden = false;
+  async function loadQuestions() {
+    if (!discussionPanel.open || refresh.disabled) return;
+    refresh.disabled = true;
+    questionStatus.textContent = '최근 질문을 불러오는 중입니다.';
+    const endpoint = repo.replace('https://github.com/', 'https://api.github.com/repos/');
+    try {
+      const response = await fetch(endpoint + '/discussions?per_page=100&sort=updated&direction=desc', { cache: 'no-store' });
+      if (!response.ok) throw new Error(response.status);
+      const all = await response.json();
+      const rows = all.filter(row => Number.isSafeInteger(row.number) && row.category?.slug === 'q-a' && row.title?.startsWith(tag));
+      questions.replaceChildren(...rows.map(row => {
+        const item = document.createElement('li');
+        const question = document.createElement('a');
+        question.href = repo + '/discussions/' + row.number;
+        question.textContent = row.title.slice(tag.length).trim() || '질문 #' + row.number;
+        item.append(question);
+        if (row.answer_chosen_at) item.append(' · 답변 채택됨');
+        return item;
+      }));
+      questionStatus.textContent = rows.length ? '' : '최근 토론에서 이 장의 질문을 찾지 못했습니다.';
+    } catch {
+      questionStatus.textContent = '질문 목록을 불러오지 못했습니다. GitHub에서 확인할 수 있습니다.';
+    } finally {
+      refresh.disabled = false;
+    }
+  }
+  refresh.addEventListener('click', loadQuestions);
+  discussionPanel.addEventListener('toggle', loadQuestions);
+  window.addEventListener('focus', loadQuestions);
+  window.addEventListener('pageshow', event => { if (event.persisted) loadQuestions(); });
 })();

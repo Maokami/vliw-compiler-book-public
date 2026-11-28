@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="assets/course.css">
 <link rel="stylesheet" href="assets/w-core.css">
 <link rel="stylesheet" href="assets/w-accel.css">
-<meta name="book-source-commit" content="76933671f1b8ea76f4538c73a38dd5d4045189b3"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
+<meta name="book-source-commit" content="ce938c6d4bf6dcc336f7f6a0b2701c150d40334f"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
 <body>
 <div class="layout">
   <aside class="sidebar" aria-label="목차"></aside>
@@ -261,14 +261,20 @@ LE를 발행할 때:
       <h2 data-passage="solutions" id="solutions">연습 문제 풀이</h2><div class="solutions"><h3>연습 문제 11.1</h3><p id="passage-solutions--1e6fa6ee3fede828" data-passage="solutions">후위 주소 갱신만 더하면 PX와 PY가 사라져 L·M·A·S·C·B의 6개가 남는다. ADD 수요가 A와 C의 2개, 발행 폭 하한이 ⌈6/4⌉ = 2이므로 ResMII는 2다. 이 하한은 분기 위치·설정 비용까지 정한 실행 시간이 아니다.</p></div>
       <details data-passage="solutions" class="formal-notes" id="formal-notes"><summary>선택 읽기 · 검증 범위</summary><p id="passage-solutions--ecb6f48628922ee9" data-passage="solutions">성질 11.2는 3장의 단일 대입·인터록 논증을 같은 동적 연산열에 적용한 것이다. 정의 11.3과 성질 11.1의 taken 분기 반례는 Lean의 <code>Vliw/ISA/Branch.lean</code>에서도 확인한다. 이는 이 절의 작은 분기 모델이며, 성질 11.2 전체를 새로 형식화한 것은 아니다. 실행 가능한 확인은 <code>course/tests/test_core.js</code>의 ISA 선택·분기 경계·세대 교체 재생 검사다. 분기의 PC·예외·특권 상태를 포함한 전체 바이너리 호환은 이 실행 모델과 검사 범위 밖이다.</p></details>
     
-    <section class="reader-tools" id="reader-tools" aria-label="함께 읽기" data-repo="https://github.com/Maokami/vliw-compiler-book-public">
+    <section class="reader-tools" id="reader-tools" aria-label="함께 읽기" data-repo="https://github.com/Maokami/vliw-compiler-book-public" data-chapter="ch11-isa">
       <h2>함께 읽기</h2>
       <p>문장을 선택하거나 문단을 지정해 링크와 인용문을 복사할 수 있습니다.</p>
       <button type="button" id="choose-passage" aria-pressed="false" hidden>문단 고르기</button>
-      <a href="https://github.com/Maokami/vliw-compiler-book-public/discussions">질문·토론</a>
-      <a href="https://github.com/Maokami/vliw-compiler-book-public/issues">수정 제안과 처리 상태</a>
       <a href="reader-guide.html">이용 안내</a>
-      <small>원고 리비전 <code title="76933671f1b8ea76f4538c73a38dd5d4045189b3">7693367</code></small>
+      <small>원고 리비전 <code title="ce938c6d4bf6dcc336f7f6a0b2701c150d40334f">ce938c6</code></small>
+      <details id="chapter-discussion">
+        <summary>이 장의 질문·토론</summary>
+        <p><a href="https://github.com/Maokami/vliw-compiler-book-public/discussions?discussions_q=%22%5Bch11-isa%5D%22">GitHub에서 질문·토론 보기</a></p>
+        <button type="button" id="refresh-questions" hidden>새로 고침</button>
+        <p id="chapter-questions-status" role="status"></p>
+        <ul id="chapter-questions"></ul>
+      </details>
+      <p><a href="https://github.com/Maokami/vliw-compiler-book-public/issues?q=is%3Aissue+%22%5Bch11-isa%5D%22+in%3Atitle">이 장의 수정 제안과 처리 상태</a></p>
     </section>
     </article>
   </main>
