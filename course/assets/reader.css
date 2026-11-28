@@ -1,51 +1,112 @@
-.reader-tools {
-  border-top: 1px solid var(--rule, #aaa);
-  margin-block-start: 2.5rem;
-  padding-block-start: 1rem;
+.reader-jumps {
+  display: flex;
+  gap: .35rem .75rem;
+  flex-wrap: wrap;
+  margin: .5rem 0 1.5rem;
+  padding-block: .55rem;
+  border-block: 1px solid var(--line);
+  font-size: .88rem;
 }
+.reader-jumps a {
+  border-radius: .4rem;
+  padding: .35rem .6rem;
+  text-decoration: none;
+}
+.reader-jumps a:hover { background: var(--accent-soft); }
 
+.reader-tools {
+  margin-block-start: 2.5rem;
+  padding: clamp(1rem, 3.5vw, 1.6rem);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.reader-tools h2 { margin-top: 0; padding: 0; border: 0; }
+.reader-tools details { margin-block: .75rem; }
+.reader-tools summary { font-weight: 650; }
+.reader-tools small { color: var(--ink-2); }
 .reader-tools > :is(a, button, small) {
   display: inline-block;
   margin: .25rem .75rem .25rem 0;
 }
+#saved-passage-list { padding: 0; list-style: none; }
+#saved-passage-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: .6rem;
+  align-items: baseline;
+  padding-block: .45rem;
+  border-top: 1px solid var(--line);
+}
+#saved-passage-list a { overflow-wrap: anywhere; }
+#saved-passage-list button { flex: none; }
 
-[data-passage] { scroll-margin-top: 3rem; }
-[data-passage]:target, .picking-passage [data-passage]:is(:hover, :focus-visible) {
-  outline: 2px solid var(--accent, #3b71b8);
-  outline-offset: 3px;
+[data-passage] { scroll-margin-top: .75rem; }
+.passage-current, [data-passage]:target, .picking-passage [data-passage]:is(:hover, :focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
 }
 .picking-passage [data-passage] { cursor: pointer; }
 
 .passage-actions, .passage-status:not(:empty) {
   position: fixed;
-  inset-inline-end: 1rem;
+  inset-inline-end: clamp(.625rem, 2vw, 1.5rem);
   z-index: 100;
-  max-inline-size: calc(100% - 2rem);
+  max-inline-size: min(28rem, calc(100% - 1.25rem));
   box-sizing: border-box;
-  padding: .5rem;
-  border: 1px solid var(--rule, #aaa);
-  border-radius: .5rem;
-  background: var(--paper, Canvas);
-  color: var(--ink, CanvasText);
+  padding: .75rem;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  font-size: .88rem;
 }
 
 .passage-actions {
-  bottom: 3.75rem;
+  bottom: max(1rem, env(safe-area-inset-bottom));
   display: flex;
   flex-wrap: wrap;
-  gap: .4rem .8rem;
+  gap: .4rem;
   align-items: center;
 }
 .passage-actions[hidden] { display: none; }
-.passage-actions button, .passage-actions a, #choose-passage {
-  min-block-size: 2rem;
-  padding: .25rem .45rem;
+.passage-preview {
+  flex: 1 1 100%;
+  margin: 0 0 .15rem;
+  padding: .25rem 0 .25rem .6rem;
+  border-inline-start: 3px solid var(--accent);
+  color: var(--ink-2);
+}
+.passage-actions :is(button, a), .reader-tools button {
+  min-block-size: 2.4rem;
+  padding: .35rem .55rem;
+  border-radius: .45rem;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.passage-actions button:first-of-type, #choose-passage {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+.passage-actions :is(button, a):focus-visible, .reader-jumps a:focus-visible, .reader-tools button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.passage-actions :is(button, a):hover, .reader-tools button:hover {
+  box-shadow: inset 0 0 0 1px currentColor;
 }
 .passage-actions textarea { inline-size: 100%; }
-.passage-status { bottom: .5rem; margin: 0; }
+.passage-status { bottom: .5rem; margin: 0; pointer-events: none; }
+body:has(.passage-actions:not([hidden])) .passage-status { bottom: auto; top: 4rem; }
 .passage-notice { padding: .5rem; border-inline-start: 3px solid currentColor; }
 
 @media print {
-  .reader-tools, .passage-actions, .passage-status, .passage-notice { display: none !important; }
-  [data-passage]:target { outline: none; }
+  .reader-jumps, .reader-tools, .passage-actions, .passage-status, .passage-notice { display: none !important; }
+  .passage-current, [data-passage]:target { outline: none; }
 }

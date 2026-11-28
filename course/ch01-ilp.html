@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="assets/course.css">
 <link rel="stylesheet" href="assets/w-core.css">
 <link rel="stylesheet" href="assets/w-accel.css">
-<meta name="book-source-commit" content="0c2175e47578013bc4ba3020eaa37079a3c97214"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
+<meta name="book-source-commit" content="05cb0ba0a337da5895d546e6c816cab0e4121250"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
 <body>
 <div class="layout">
   <aside class="sidebar" aria-label="목차"></aside>
@@ -15,7 +15,7 @@
   <main>
     <article class="content book">
       <div class="chapter-no">제1부 · 기계</div>
-      <h1 data-passage="chapter-start" id="chapter-start">1장. 명령 수준 병렬성과 VLIW</h1>
+      <h1 data-passage="chapter-start" id="chapter-start">1장. 명령 수준 병렬성과 VLIW</h1><nav class="reader-jumps" aria-label="이 장의 학습 도구"><a href="#exercises">연습문제</a><a href="#solutions">풀이</a><a href="#chapter-discussion">질문·토론</a><a href="#saved-passages">저장한 문단</a></nav>
 
       <p id="passage-chapter-start--b2a835c47439977c" data-passage="chapter-start">곱셈 결과를 쓰는 덧셈은 그 결과가 나올 때까지 기다려야 한다. 그동안 곱셈 결과와 무관한 다른 연산은 먼저 시작할 수 있다. 한 명령 흐름 안에서 이렇게 연산을 겹쳐 실행할 수 있는 정도를 <strong>명령 수준 병렬성(instruction-level parallelism, ILP)</strong>이라고 한다.</p>
       <p id="passage-chapter-start--5791749048e725d7" data-passage="chapter-start">이 병렬성을 활용하려면 어떤 연산이 앞선 결과를 기다리는지 파악하고, 실제로 사용 가능한 실행 유닛에 맞춰 각 연산을 언제 시작할지 정해야 한다.</p>
@@ -294,13 +294,18 @@
       <p>문장을 선택하거나 문단을 지정해 링크와 인용문을 복사할 수 있습니다.</p>
       <button type="button" id="choose-passage" aria-pressed="false" hidden>문단 고르기</button>
       <a href="reader-guide.html">이용 안내</a>
-      <small>원고 리비전 <code title="0c2175e47578013bc4ba3020eaa37079a3c97214">0c2175e</code></small>
+      <small>원고 리비전 <code title="05cb0ba0a337da5895d546e6c816cab0e4121250">05cb0ba</code></small>
       <details id="chapter-discussion">
         <summary>이 장의 질문·토론</summary>
         <p><a href="https://github.com/Maokami/vliw-compiler-book-public/discussions?discussions_q=%22%5Bch01-ilp%5D%22">GitHub에서 질문·토론 보기</a></p>
         <button type="button" id="refresh-questions" hidden>새로 고침</button>
         <p id="chapter-questions-status" role="status"></p>
         <ul id="chapter-questions"></ul>
+      </details>
+      <details id="saved-passages">
+        <summary>저장한 문단</summary>
+        <p id="saved-passages-status">문단을 선택한 뒤 저장하면 이 브라우저에서 다시 열 수 있습니다.</p>
+        <ul id="saved-passage-list"></ul>
       </details>
       <p><a href="https://github.com/Maokami/vliw-compiler-book-public/issues?q=is%3Aissue+%22%5Bch01-ilp%5D%22+in%3Atitle">이 장의 수정 제안과 처리 상태</a></p>
     </section>

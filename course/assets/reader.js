@@ -9,6 +9,11 @@
   const tag = '[' + tools.dataset.chapter + ']';
   const passages = [...article.querySelectorAll('[data-passage]')];
   const focusable = passages.filter(passage => !passage.hasAttribute('tabindex'));
+  const formerPassages = new Map(passages.filter(block => block.dataset.formerPassage)
+    .map(block => [block.dataset.formerPassage, block]));
+  const savedList = document.querySelector('#saved-passage-list');
+  const savedStatus = document.querySelector('#saved-passages-status');
+  const savedKey = 'vliw-saved:' + tools.dataset.chapter;
   let picking = false;
   let selection;
   let statusTimer;
@@ -18,6 +23,9 @@
   menu.hidden = true;
   menu.setAttribute('role', 'group');
   menu.setAttribute('aria-label', '선택한 본문 공유');
+  const preview = document.createElement('p');
+  preview.className = 'passage-preview';
+  menu.append(preview);
   function button(label, callback) {
     const node = document.createElement('button');
     node.type = 'button';
@@ -46,9 +54,18 @@
   fallback.setAttribute('aria-label', '복사할 내용');
   function close() {
     stopPicking();
-    if (menu.contains(document.activeElement)) picker.focus({ preventScroll: true });
+    if (menu.contains(document.activeElement) && selection) focusPassage(selection.block);
     menu.hidden = true;
     selection = undefined;
+  }
+  function focusPassage(block) {
+    if (!block.hasAttribute('tabindex')) {
+      block.tabIndex = -1;
+      block.addEventListener('blur', () => {
+        if (!picking) block.removeAttribute('tabindex');
+      }, { once: true });
+    }
+    block.focus({ preventScroll: true });
   }
   async function copy(text) {
     try {
@@ -64,12 +81,72 @@
   }
   const copyLink = button('링크 복사', () => copy(selection.url));
   button('인용문과 링크 복사', () => copy(selection.context));
+  const saveButton = button('문단 저장', savePassage);
   const question = link('질문하기');
   const correction = link('수정 제안');
   button('닫기', close);
   menu.append(fallback);
   document.body.append(menu, status);
   picker.hidden = false;
+  renderSaved();
+
+  function readSaved() {
+    try {
+      const items = JSON.parse(localStorage.getItem(savedKey) || '[]');
+      return Array.isArray(items) ? items.filter(item => item && /^#[\w-]+$/.test(item.hash)
+        && typeof item.quote === 'string').slice(0, 50) : [];
+    } catch {
+      return [];
+    }
+  }
+  function writeSaved(items) {
+    try {
+      localStorage.setItem(savedKey, JSON.stringify(items));
+      renderSaved();
+      return true;
+    } catch {
+      announce('이 브라우저에 문단을 저장할 수 없습니다.');
+      return false;
+    }
+  }
+  function savePassage() {
+    const { hash, quote } = selection;
+    const items = readSaved();
+    if (items.some(item => item.hash === hash)) {
+      announce('이미 저장한 위치입니다.');
+      return;
+    }
+    if (items.length >= 50) {
+      announce('저장은 장마다 50곳까지 가능합니다. 기존 저장을 삭제한 뒤 추가해 주세요.');
+      return;
+    }
+    if (writeSaved([{ hash, quote }, ...items])) {
+      close();
+      announce('이 장의 ‘저장한 문단’에 추가했습니다.');
+    }
+  }
+  function renderSaved() {
+    const items = readSaved();
+    savedStatus.hidden = items.length > 0;
+    savedList.replaceChildren(...items.map(({ hash, quote }) => {
+      const row = document.createElement('li');
+      const entry = document.createElement('a');
+      entry.href = hash;
+      entry.textContent = quote;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '삭제';
+      remove.setAttribute('aria-label', '저장 삭제: ' + quote);
+      remove.addEventListener('click', () => {
+        if (writeSaved(readSaved().filter(item => item.hash !== hash))) {
+          savedList.closest('details').querySelector('summary').focus();
+        }
+      });
+      row.append(entry, remove);
+      return row;
+    }));
+  }
+  window.addEventListener('storage', event => { if (event.key === savedKey) renderSaved(); });
 
   function blockFor(node) {
     return (node?.nodeType === 1 ? node : node?.parentElement)?.closest('[data-passage]');
@@ -89,7 +166,11 @@
     const title = article.querySelector('h1').textContent.trim();
     const quoted = quote.trim().slice(0, 1200).split('\n').map(line => '> ' + line).join('\n');
     const context = quoted + '\n\n' + url.href + '\n원고 리비전 ' + revision;
-    selection = { url: url.href, context };
+    const excerpt = quote.trim().replace(/\s+/g, ' ');
+    const shortQuote = excerpt.length > 112 ? excerpt.slice(0, 112) + '…' : excerpt;
+    selection = { url: url.href, hash: url.hash, quote: shortQuote, context, block };
+    preview.textContent = shortQuote;
+    saveButton.textContent = block === end ? '문단 저장' : '절 저장';
     question.href = repo + '/discussions/new?' + new URLSearchParams({
       category: 'q-a', title: tag + ' ', body: title + '\n\n' + context + '\n\n질문\n',
     });
@@ -115,6 +196,7 @@
   document.addEventListener('selectionchange', selectionChanged);
 
   function stopPicking() {
+    if (!picking) return;
     picking = false;
     article.classList.remove('picking-passage');
     picker.setAttribute('aria-pressed', 'false');
@@ -124,7 +206,7 @@
     picking = true;
     article.classList.add('picking-passage');
     for (const passage of focusable) passage.tabIndex = 0;
-    const first = article.querySelector('[data-passage]:target') || passages[0];
+    const first = article.querySelector('.passage-current, [data-passage]:target') || passages[0];
     first?.focus();
     first?.scrollIntoView({ block: 'center' });
     announce('문단을 탭하거나 Tab과 Enter로 고르세요.');
@@ -160,10 +242,12 @@
   notice.setAttribute('role', 'status');
   function reveal() {
     notice.remove();
+    article.querySelector('.passage-current')?.classList.remove('passage-current');
     let id;
     try { id = decodeURIComponent(location.hash.slice(1)); } catch { return; }
     if (!id) return;
-    let target = document.getElementById(id);
+    let target = document.getElementById(id) || formerPassages.get(id);
+    if (target?.hasAttribute('data-passage')) target.classList.add('passage-current');
     if (!target) {
       const oldSection = /^passage-([A-Za-z0-9_-]+)--[a-f0-9]{16}$/.exec(id)?.[1];
       if (!oldSection) return;

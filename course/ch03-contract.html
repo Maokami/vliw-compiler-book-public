@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="assets/course.css">
 <link rel="stylesheet" href="assets/w-core.css">
 <link rel="stylesheet" href="assets/w-accel.css">
-<meta name="book-source-commit" content="0c2175e47578013bc4ba3020eaa37079a3c97214"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
+<meta name="book-source-commit" content="05cb0ba0a337da5895d546e6c816cab0e4121250"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
 <body>
 <div class="layout">
   <aside class="sidebar" aria-label="목차"></aside>
@@ -15,7 +15,7 @@
   <main>
     <article class="content book">
       <div class="chapter-no">제1부 · 기계</div>
-      <h1 data-passage="chapter-start" id="chapter-start">3장. 하드웨어와 컴파일러의 계약</h1>
+      <h1 data-passage="chapter-start" id="chapter-start">3장. 하드웨어와 컴파일러의 계약</h1><nav class="reader-jumps" aria-label="이 장의 학습 도구"><a href="#exercises">연습문제</a><a href="#solutions">풀이</a><a href="#chapter-discussion">질문·토론</a><a href="#saved-passages">저장한 문단</a></nav>
 
       <p id="passage-chapter-start--08d9526cddd84991" data-passage="chapter-start">r2에 10이 들어 있다. cycle 0에 발행한 load는 cycle 2에 r2를 17로 바꾼다. cycle 1에 발행할 store는 그 전에 r2의 10을 메모리에 쓸 계획이다. 그런데 실행 중에 store의 발행이 밀리면, r2가 17로 바뀌기 전에 읽을 수 있을까?</p>
       <p id="passage-chapter-start--eb81e1887a9f06a6" data-passage="chapter-start">답은 store를 기다리게 하는 동안 앞선 load의 결과 기록도 함께 밀리는지에 달려 있다. 값을 언제 전달하고, 어떤 충돌을 막으며, 대기가 생기면 어디까지 멈추는지 정한 실행 규칙을 <strong>실행 계약(execution contract)</strong>이라 한다. 2장의 지연·점유·예약표는 하드웨어가 이 계약을 지킨다고 보고 세운 모델이며, 컴파일러는 그 모델에 맞춰 시간표를 짠다.</p>
@@ -675,13 +675,18 @@ return fixed, waitN, mask, stop, tmpl</code></pre>
       <p>문장을 선택하거나 문단을 지정해 링크와 인용문을 복사할 수 있습니다.</p>
       <button type="button" id="choose-passage" aria-pressed="false" hidden>문단 고르기</button>
       <a href="reader-guide.html">이용 안내</a>
-      <small>원고 리비전 <code title="0c2175e47578013bc4ba3020eaa37079a3c97214">0c2175e</code></small>
+      <small>원고 리비전 <code title="05cb0ba0a337da5895d546e6c816cab0e4121250">05cb0ba</code></small>
       <details id="chapter-discussion">
         <summary>이 장의 질문·토론</summary>
         <p><a href="https://github.com/Maokami/vliw-compiler-book-public/discussions?discussions_q=%22%5Bch03-contract%5D%22">GitHub에서 질문·토론 보기</a></p>
         <button type="button" id="refresh-questions" hidden>새로 고침</button>
         <p id="chapter-questions-status" role="status"></p>
         <ul id="chapter-questions"></ul>
+      </details>
+      <details id="saved-passages">
+        <summary>저장한 문단</summary>
+        <p id="saved-passages-status">문단을 선택한 뒤 저장하면 이 브라우저에서 다시 열 수 있습니다.</p>
+        <ul id="saved-passage-list"></ul>
       </details>
       <p><a href="https://github.com/Maokami/vliw-compiler-book-public/issues?q=is%3Aissue+%22%5Bch03-contract%5D%22+in%3Atitle">이 장의 수정 제안과 처리 상태</a></p>
     </section>

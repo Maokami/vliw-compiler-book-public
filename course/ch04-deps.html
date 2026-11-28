@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="assets/course.css">
 <link rel="stylesheet" href="assets/w-core.css">
 <link rel="stylesheet" href="assets/w-accel.css">
-<meta name="book-source-commit" content="0c2175e47578013bc4ba3020eaa37079a3c97214"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
+<meta name="book-source-commit" content="05cb0ba0a337da5895d546e6c816cab0e4121250"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
 <body>
 <div class="layout">
   <aside class="sidebar" aria-label="목차"></aside>
@@ -15,7 +15,7 @@
   <main>
     <article class="content book">
       <div class="chapter-no">제2부 · 블록과 루프</div>
-      <h1 data-passage="chapter-start" id="chapter-start">4장. 의존성 그래프</h1>
+      <h1 data-passage="chapter-start" id="chapter-start">4장. 의존성 그래프</h1><nav class="reader-jumps" aria-label="이 장의 학습 도구"><a href="#exercises">연습문제</a><a href="#solutions">풀이</a><a href="#chapter-discussion">질문·토론</a><a href="#saved-passages">저장한 문단</a></nav>
 
       <p id="passage-chapter-start--402d1abe2f023b6b" data-passage="chapter-start">r1에 2를 읽어 온 뒤 그 값에 3을 곱한다고 하자. 곱셈이 읽기 전에 다음 load가 r1을 5로 덮어쓰면, 결과는 6에서 15로 바뀐다. 이런 배치를 막으려면 값이 준비되는 시점과 그 값을 덮어써도 되는 시점을 알아야 한다.</p>
       <p id="passage-chapter-start--3c70be2f3451c06e" data-passage="chapter-start"><strong>의존성 그래프(dependence graph)</strong>는 연산을 점(node)으로 놓고, 지켜야 할 순서를 화살표(edge)로 잇는다. 첫 load에서 곱셈으로 가는 화살표는 결과가 준비될 때까지 기다리라는 뜻이다. 곱셈에서 다음 load로 가는 화살표는 앞 값을 다 읽을 때까지 덮어쓰지 말라는 뜻이다.</p>
@@ -607,13 +607,18 @@ loop:   i = phi [0, entry], [next, loop]
       <p>문장을 선택하거나 문단을 지정해 링크와 인용문을 복사할 수 있습니다.</p>
       <button type="button" id="choose-passage" aria-pressed="false" hidden>문단 고르기</button>
       <a href="reader-guide.html">이용 안내</a>
-      <small>원고 리비전 <code title="0c2175e47578013bc4ba3020eaa37079a3c97214">0c2175e</code></small>
+      <small>원고 리비전 <code title="05cb0ba0a337da5895d546e6c816cab0e4121250">05cb0ba</code></small>
       <details id="chapter-discussion">
         <summary>이 장의 질문·토론</summary>
         <p><a href="https://github.com/Maokami/vliw-compiler-book-public/discussions?discussions_q=%22%5Bch04-deps%5D%22">GitHub에서 질문·토론 보기</a></p>
         <button type="button" id="refresh-questions" hidden>새로 고침</button>
         <p id="chapter-questions-status" role="status"></p>
         <ul id="chapter-questions"></ul>
+      </details>
+      <details id="saved-passages">
+        <summary>저장한 문단</summary>
+        <p id="saved-passages-status">문단을 선택한 뒤 저장하면 이 브라우저에서 다시 열 수 있습니다.</p>
+        <ul id="saved-passage-list"></ul>
       </details>
       <p><a href="https://github.com/Maokami/vliw-compiler-book-public/issues?q=is%3Aissue+%22%5Bch04-deps%5D%22+in%3Atitle">이 장의 수정 제안과 처리 상태</a></p>
     </section>

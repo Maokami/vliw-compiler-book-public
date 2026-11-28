@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="assets/course.css">
 <link rel="stylesheet" href="assets/w-core.css">
 <link rel="stylesheet" href="assets/w-accel.css">
-<meta name="book-source-commit" content="0c2175e47578013bc4ba3020eaa37079a3c97214"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
+<meta name="book-source-commit" content="05cb0ba0a337da5895d546e6c816cab0e4121250"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
 <body>
 <div class="layout">
   <aside class="sidebar" aria-label="목차"></aside>
@@ -15,7 +15,7 @@
   <main>
     <article class="content book">
       <div class="chapter-no">제4부 · 가속기</div>
-      <h1 data-passage="chapter-start" id="chapter-start">12장. 타일 파이프라인과 버퍼</h1>
+      <h1 data-passage="chapter-start" id="chapter-start">12장. 타일 파이프라인과 버퍼</h1><nav class="reader-jumps" aria-label="이 장의 학습 도구"><a href="#exercises">연습문제</a><a href="#solutions">풀이</a><a href="#chapter-discussion">질문·토론</a><a href="#saved-passages">저장한 문단</a></nav>
 
       <p id="passage-chapter-start--64673543911dffaf" data-passage="chapter-start">큰 행렬을 작은 조각으로 나누어 하나씩 칩 안으로 옮겨 계산한다고 하자. 이렇게 한 번에 옮겨 처리하는 데이터 조각을 <strong>타일(tile)</strong>이라 부른다. 행렬곱 엔진이 첫 타일을 계산하는 동안 직접 메모리 접근(DMA) 엔진은 다음 타일의 입력을 옮길 수 있다.</p>
       <p id="passage-chapter-start--35c832fcffa38fc5" data-passage="chapter-start">엔진 하나가 타일에 대해 하는 일을 <strong>작업(task)</strong>이라 부른다. 두 작업을 겹치려면 각 작업을 처리할 엔진과 입력과 출력을 보관할 자리가 필요하다. 첫 타일의 입력을 아직 읽고 있는데 다음 타일의 입력이 같은 버퍼에 들어오면, 첫 타일의 값을 잃는다.</p>
@@ -824,13 +824,18 @@ T(k+1)  시작 = max(L(k+1) 끝 t+10, S(k) 끝 t+11, TENSOR 빔 t+6) = t+11</cod
       <p>문장을 선택하거나 문단을 지정해 링크와 인용문을 복사할 수 있습니다.</p>
       <button type="button" id="choose-passage" aria-pressed="false" hidden>문단 고르기</button>
       <a href="reader-guide.html">이용 안내</a>
-      <small>원고 리비전 <code title="0c2175e47578013bc4ba3020eaa37079a3c97214">0c2175e</code></small>
+      <small>원고 리비전 <code title="05cb0ba0a337da5895d546e6c816cab0e4121250">05cb0ba</code></small>
       <details id="chapter-discussion">
         <summary>이 장의 질문·토론</summary>
         <p><a href="https://github.com/Maokami/vliw-compiler-book-public/discussions?discussions_q=%22%5Bch12-tiles%5D%22">GitHub에서 질문·토론 보기</a></p>
         <button type="button" id="refresh-questions" hidden>새로 고침</button>
         <p id="chapter-questions-status" role="status"></p>
         <ul id="chapter-questions"></ul>
+      </details>
+      <details id="saved-passages">
+        <summary>저장한 문단</summary>
+        <p id="saved-passages-status">문단을 선택한 뒤 저장하면 이 브라우저에서 다시 열 수 있습니다.</p>
+        <ul id="saved-passage-list"></ul>
       </details>
       <p><a href="https://github.com/Maokami/vliw-compiler-book-public/issues?q=is%3Aissue+%22%5Bch12-tiles%5D%22+in%3Atitle">이 장의 수정 제안과 처리 상태</a></p>
     </section>

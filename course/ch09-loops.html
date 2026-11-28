@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="assets/course.css">
 <link rel="stylesheet" href="assets/w-core.css">
 <link rel="stylesheet" href="assets/w-accel.css">
-<meta name="book-source-commit" content="0c2175e47578013bc4ba3020eaa37079a3c97214"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
+<meta name="book-source-commit" content="05cb0ba0a337da5895d546e6c816cab0e4121250"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
 <body>
 <div class="layout">
   <aside class="sidebar" aria-label="목차"></aside>
@@ -15,7 +15,7 @@
   <main>
     <article class="content book">
       <div class="chapter-no">제3부 · 일반 VLIW 확장</div>
-      <h1 data-passage="chapter-start" id="chapter-start">9장. 루프 변환과 메모리 의존</h1>
+      <h1 data-passage="chapter-start" id="chapter-start">9장. 루프 변환과 메모리 의존</h1><nav class="reader-jumps" aria-label="이 장의 학습 도구"><a href="#exercises">연습문제</a><a href="#solutions">풀이</a><a href="#chapter-discussion">질문·토론</a><a href="#saved-passages">저장한 문단</a></nav>
 
       <p id="passage-chapter-start--7df5ad69133292cf" data-passage="chapter-start">1장에서는 입력과 출력 배열이 겹치지 않아 앞 반복이 쓰기를 마치기 전에 다음 반복이 읽을 수 있었다. 포인터로 같은 루프를 표현하면 출력 <code>dst[i]</code>와 다음 반복의 입력 <code>src[i + 1]</code>이 같은 원소를 가리킬 수 있다. 겹칠 가능성을 배제할 수 없다면, 컴파일러는 다음 반복이 먼저 읽지 않도록 순서를 지켜야 한다.</p>
       <p id="passage-chapter-start--92c421f9206c8b10" data-passage="chapter-start">이 순서는 다음 반복으로 돌아가는 의존 순환을 만들어 II의 하한을 올린다. 스케줄러가 이 하한에 이미 닿았을 때 처리량을 더 높이려면 루프를 바꿔야 한다. <strong>Loop versioning</strong>은 루프를 두 판으로 복제해 두고, 루프에 들어가기 전에 조건을 검사해 둘 중 하나를 고른다. 데이터 투기는 반복마다 검사하고, 잘못 읽었다면 복구한다.</p>
@@ -518,13 +518,18 @@ for (; i &lt; N1; i++)                           // 남는 반복
       <p>문장을 선택하거나 문단을 지정해 링크와 인용문을 복사할 수 있습니다.</p>
       <button type="button" id="choose-passage" aria-pressed="false" hidden>문단 고르기</button>
       <a href="reader-guide.html">이용 안내</a>
-      <small>원고 리비전 <code title="0c2175e47578013bc4ba3020eaa37079a3c97214">0c2175e</code></small>
+      <small>원고 리비전 <code title="05cb0ba0a337da5895d546e6c816cab0e4121250">05cb0ba</code></small>
       <details id="chapter-discussion">
         <summary>이 장의 질문·토론</summary>
         <p><a href="https://github.com/Maokami/vliw-compiler-book-public/discussions?discussions_q=%22%5Bch09-loops%5D%22">GitHub에서 질문·토론 보기</a></p>
         <button type="button" id="refresh-questions" hidden>새로 고침</button>
         <p id="chapter-questions-status" role="status"></p>
         <ul id="chapter-questions"></ul>
+      </details>
+      <details id="saved-passages">
+        <summary>저장한 문단</summary>
+        <p id="saved-passages-status">문단을 선택한 뒤 저장하면 이 브라우저에서 다시 열 수 있습니다.</p>
+        <ul id="saved-passage-list"></ul>
       </details>
       <p><a href="https://github.com/Maokami/vliw-compiler-book-public/issues?q=is%3Aissue+%22%5Bch09-loops%5D%22+in%3Atitle">이 장의 수정 제안과 처리 상태</a></p>
     </section>

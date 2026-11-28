@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="assets/course.css">
 <link rel="stylesheet" href="assets/w-core.css">
 <link rel="stylesheet" href="assets/w-accel.css">
-<meta name="book-source-commit" content="0c2175e47578013bc4ba3020eaa37079a3c97214"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
+<meta name="book-source-commit" content="05cb0ba0a337da5895d546e6c816cab0e4121250"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
 <body>
 <div class="layout">
   <aside class="sidebar" aria-label="목차"></aside>
@@ -15,7 +15,7 @@
   <main>
     <article class="content book">
       <div class="chapter-no">제3부 · 일반 VLIW 확장</div>
-      <h1 data-passage="chapter-start" id="chapter-start">11장. ISA 지원: 분기·루프 제어·명령어 선택·코드 크기·세대 호환</h1>
+      <h1 data-passage="chapter-start" id="chapter-start">11장. ISA 지원: 분기·루프 제어·명령어 선택·코드 크기·세대 호환</h1><nav class="reader-jumps" aria-label="이 장의 학습 도구"><a href="#exercises">연습문제</a><a href="#solutions">풀이</a><a href="#chapter-discussion">질문·토론</a><a href="#saved-passages">저장한 문단</a></nav>
       <p id="passage-chapter-start--dcad9752eb52ab49" data-passage="chapter-start"><code>y[i] = 3*x[i] + 7</code>을 계산하려면 원소에 대한 연산 외에도 다음 주소를 구하고 반복을 계속할지 판단해야 한다. 어떤 명령어 집합(ISA)에서는 load와 store가 다음 주소까지 만들고, 루프를 되풀이하는 일은 하드웨어가 맡는다. 이렇게 명령어가 맡는 일이 달라지면 시간표에 놓을 연산과 자원부터 달라진다.</p>
       <p id="passage-chapter-start--5e4a3f5d6e090442" data-passage="chapter-start">이 장은 같은 루프에서 ISA의 선택을 하나씩 바꾸며 시간표와 코드 크기를 다시 계산한다. 주소 갱신과 반복 제어를 누가 맡는지 외에도, 분기가 몇 cycle 뒤에 효력을 내는지와 시간표를 어떤 형식으로 저장하는지가 바뀐다. 3장은 지연·인터록·인코딩을 하드웨어와 컴파일러의 계약으로 정했고, 6장과 8장은 그 계약 아래에서 반복을 겹치고 분기를 넘어 스케줄했다. 다음 기계가 그 계약을 바꾸면 이미 만든 코드가 올바르게 실행되는지도 따져야 한다.</p>
       <div class="crux"><span class="label">핵심 질문</span><p id="passage-chapter-start--75a67f732ea2e49a" data-passage="chapter-start">같은 루프에서 ISA가 연산·제어·저장 형식을 바꾸면 시간표는 어떻게 달라지고, 그 코드는 어느 기계까지 올바르게 실행되는가?</p></div>
@@ -266,13 +266,18 @@ LE를 발행할 때:
       <p>문장을 선택하거나 문단을 지정해 링크와 인용문을 복사할 수 있습니다.</p>
       <button type="button" id="choose-passage" aria-pressed="false" hidden>문단 고르기</button>
       <a href="reader-guide.html">이용 안내</a>
-      <small>원고 리비전 <code title="0c2175e47578013bc4ba3020eaa37079a3c97214">0c2175e</code></small>
+      <small>원고 리비전 <code title="05cb0ba0a337da5895d546e6c816cab0e4121250">05cb0ba</code></small>
       <details id="chapter-discussion">
         <summary>이 장의 질문·토론</summary>
         <p><a href="https://github.com/Maokami/vliw-compiler-book-public/discussions?discussions_q=%22%5Bch11-isa%5D%22">GitHub에서 질문·토론 보기</a></p>
         <button type="button" id="refresh-questions" hidden>새로 고침</button>
         <p id="chapter-questions-status" role="status"></p>
         <ul id="chapter-questions"></ul>
+      </details>
+      <details id="saved-passages">
+        <summary>저장한 문단</summary>
+        <p id="saved-passages-status">문단을 선택한 뒤 저장하면 이 브라우저에서 다시 열 수 있습니다.</p>
+        <ul id="saved-passage-list"></ul>
       </details>
       <p><a href="https://github.com/Maokami/vliw-compiler-book-public/issues?q=is%3Aissue+%22%5Bch11-isa%5D%22+in%3Atitle">이 장의 수정 제안과 처리 상태</a></p>
     </section>

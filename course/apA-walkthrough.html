@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="assets/course.css">
 <link rel="stylesheet" href="assets/w-core.css">
 <link rel="stylesheet" href="assets/w-accel.css">
-<meta name="book-source-commit" content="0c2175e47578013bc4ba3020eaa37079a3c97214"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
+<meta name="book-source-commit" content="05cb0ba0a337da5895d546e6c816cab0e4121250"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
 <body>
 <div class="layout">
   <aside class="sidebar" aria-label="목차"></aside>
@@ -15,7 +15,7 @@
   <main>
     <article class="content book">
       <div class="chapter-no">부록</div>
-      <h1 data-passage="chapter-start" id="chapter-start">부록 A. 커널 하나를 끝까지: C 코드에서 packet까지</h1>
+      <h1 data-passage="chapter-start" id="chapter-start">부록 A. 커널 하나를 끝까지: C 코드에서 packet까지</h1><nav class="reader-jumps" aria-label="이 장의 학습 도구"><a href="#exercises">연습문제</a><a href="#chapter-discussion">질문·토론</a><a href="#saved-passages">저장한 문단</a></nav>
 
       <p id="passage-chapter-start--4e3cab78c092b59b" data-passage="chapter-start">본문의 각 장은 컴파일 과정의 한 단계씩을 떼어 보았다. 4장은 의존성 그래프를, 6장은 modulo 스케줄을, 7장은 레지스터를, 3장은 명령어 인코딩을 다루었다. 실제 컴파일러에서는 이 단계들이 앞 단계의 결정을 입력으로 받아 차례로 이어지고, 한 단계의 제약이 다른 단계의 선택을 바꾼다.</p>
       <p id="passage-chapter-start--34d22c32e9577a81" data-passage="chapter-start">이 부록은 C 식을 예제 ISA의 연산으로 직접 옮기고, 스케줄·레지스터·packet의 결정을 계산으로 연결한다. 실제 컴파일러가 낸 코드가 아니라 본문의 기계 모델에서 구성한 예다. 공개 LLVM 도구체인의 실제 출력은 <a href="apB-hexagon.html">부록 B</a>에서 확인한다. 이 부록은 이미 선택한 연산의 의존·자원·레지스터 비용을 계산한다. 실제 백엔드의 PHI 제거, tied operand를 맞추는 copy, 호출 규약과 늦은 명령 확장은 4.6.1절·7.2.2절·15.1.4절의 추가 제약이다.</p>
@@ -141,13 +141,18 @@ ADD의 행: PX 0, A 1 (5 mod 4), PY 2 (6 mod 4), C 3  → 행마다 하나</code
       <p>문장을 선택하거나 문단을 지정해 링크와 인용문을 복사할 수 있습니다.</p>
       <button type="button" id="choose-passage" aria-pressed="false" hidden>문단 고르기</button>
       <a href="reader-guide.html">이용 안내</a>
-      <small>원고 리비전 <code title="0c2175e47578013bc4ba3020eaa37079a3c97214">0c2175e</code></small>
+      <small>원고 리비전 <code title="05cb0ba0a337da5895d546e6c816cab0e4121250">05cb0ba</code></small>
       <details id="chapter-discussion">
         <summary>이 장의 질문·토론</summary>
         <p><a href="https://github.com/Maokami/vliw-compiler-book-public/discussions?discussions_q=%22%5BapA-walkthrough%5D%22">GitHub에서 질문·토론 보기</a></p>
         <button type="button" id="refresh-questions" hidden>새로 고침</button>
         <p id="chapter-questions-status" role="status"></p>
         <ul id="chapter-questions"></ul>
+      </details>
+      <details id="saved-passages">
+        <summary>저장한 문단</summary>
+        <p id="saved-passages-status">문단을 선택한 뒤 저장하면 이 브라우저에서 다시 열 수 있습니다.</p>
+        <ul id="saved-passage-list"></ul>
       </details>
       <p><a href="https://github.com/Maokami/vliw-compiler-book-public/issues?q=is%3Aissue+%22%5BapA-walkthrough%5D%22+in%3Atitle">이 장의 수정 제안과 처리 상태</a></p>
     </section>

@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="assets/course.css">
 <link rel="stylesheet" href="assets/w-core.css">
 <link rel="stylesheet" href="assets/w-accel.css">
-<meta name="book-source-commit" content="0c2175e47578013bc4ba3020eaa37079a3c97214"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
+<meta name="book-source-commit" content="05cb0ba0a337da5895d546e6c816cab0e4121250"><link rel="stylesheet" href="assets/reader.css"><script defer src="assets/reader.js"></script></head>
 <body>
 <div class="layout">
   <aside class="sidebar" aria-label="목차"></aside>
@@ -15,7 +15,7 @@
   <main>
     <article class="content book">
       <div class="chapter-no">제2부 · 블록과 루프</div>
-      <h1 data-passage="chapter-start" id="chapter-start">6장. Modulo scheduling</h1>
+      <h1 data-passage="chapter-start" id="chapter-start">6장. Modulo scheduling</h1><nav class="reader-jumps" aria-label="이 장의 학습 도구"><a href="#exercises">연습문제</a><a href="#solutions">풀이</a><a href="#chapter-discussion">질문·토론</a><a href="#saved-passages">저장한 문단</a></nav>
 
       <p id="passage-chapter-start--331ddd000e51f0c7" data-passage="chapter-start">루프 본체를 여러 번 펼치면 5장의 list scheduler가 한 묶음 안에서 서로 다른 반복의 연산을 겹쳐 놓을 수 있다. 각 묶음을 따로 스케줄해 차례로 실행하면, 다음 묶음은 앞 묶음의 마지막 store가 끝날 때까지 기다린다. 상수 곱-덧셈에서 입력과 출력 배열이 겹치지 않으면 다음 load는 그 store가 쓴 값을 기다릴 이유가 없다.</p>
       <p id="passage-chapter-start--8af3f2f1b688477e" data-passage="chapter-start"><strong>modulo scheduling</strong>은 반복을 일정한 간격으로 시작하도록 스케줄을 만든다. 정상 상태에 들어가면 새 반복의 연산과 앞선 반복에서 남은 연산이 같은 배치로 다시 나타난다. 컴파일러는 그 배치를 루프 본체로 만들어 되풀이할 수 있다.</p>
@@ -345,7 +345,7 @@
       <p id="passage-bounds--7d3a9b3703b4b4f7" data-passage="bounds">표의 recurrence 루프는 곱셈 R 하나가 자기 결과를 다음 반복에서 읽는 루프다. MUL은 매 cycle 새 곱셈을 받을 수 있는데도 같은 값을 갱신하는 사슬은 3 cycle마다 한 번만 나아간다. 자원과 의존이 결합하면 그 두 하한보다 더 큰 II가 필요할 수도 있다.</p>
       <div data-passage="bounds" class="example" id="example-mii-gap"><span class="head">예제 6.4 (MII가 달성되지 않는 루프)</span>
         <p id="passage-bounds--553d932d12d099d7" data-passage="bounds">이 예제에서는 덧셈의 지연을 2, ADD 점유를 1 cycle로 둔다. 덧셈 a, b가 ADD 하나를 쓰고, b가 a의 결과를 지연 2 뒤에 읽으며(a → b ⟨2, 0⟩), 다음 반복의 a가 b가 읽던 레지스터를 덮어쓴다고 하자(b → a ⟨0, 1⟩, LEQ 모델의 반의존, 표 4.1). ResMII는 덧셈 둘이 ADD 하나를 쓰므로 2이고, RecMII는 ⌈(2 + 0)/1⌉ = 2다.</p>
-        <p id="passage-bounds--ffb8bfd6b5b58830" data-passage="bounds">II = 2에서 (D<sub>II</sub>)는 s(b) − s(a) ≥ 2와 s(a) − s(b) ≥ 0 − 2를 요구하므로 s(b) = s(a) + 2다. 두 연산의 residue가 같아져 MRT(ADD, ·)가 2가 되므로 II = 2는 불가능하다.</p>
+        <p data-passage="bounds" id="mii-gap-ii-2" data-former-passage="passage-bounds--ffb8bfd6b5b58830">II = 2에서 (D<sub>II</sub>)는 s(b) − s(a) ≥ 2와 s(a) − s(b) ≥ 0 − 2를 요구하므로 s(b) = s(a) + 2다. 두 연산의 residue가 같아져 MRT(ADD, ·)가 2가 되므로 II = 2는 불가능하다.</p>
         <p id="passage-bounds--8af17680fa76c1c9" data-passage="bounds">II = 3이면 s(b) − s(a) ∈ {2, 3}이고 s = {a: 0, b: 2}가 합법이다. 따라서 MII는 2이고 가능한 최소 II는 3이다. 두 하한을 따로 계산할 때는 의존이 두 덧셈을 같은 residue에 놓도록 강제한다는 정보가 빠진다. 5장의 성질 5.5(나)가 직선 코드에서 보인 것과 같은 현상이다.</p>
       </div>
       <div class="widget" data-widget="modulo" data-kernel="axpy-shared" data-iters="8"></div>
@@ -751,13 +751,18 @@ return 탐색 범위에서 스케줄을 찾지 못함</code></pre>
       <p>문장을 선택하거나 문단을 지정해 링크와 인용문을 복사할 수 있습니다.</p>
       <button type="button" id="choose-passage" aria-pressed="false" hidden>문단 고르기</button>
       <a href="reader-guide.html">이용 안내</a>
-      <small>원고 리비전 <code title="0c2175e47578013bc4ba3020eaa37079a3c97214">0c2175e</code></small>
+      <small>원고 리비전 <code title="05cb0ba0a337da5895d546e6c816cab0e4121250">05cb0ba</code></small>
       <details id="chapter-discussion">
         <summary>이 장의 질문·토론</summary>
         <p><a href="https://github.com/Maokami/vliw-compiler-book-public/discussions?discussions_q=%22%5Bch06-modulo%5D%22">GitHub에서 질문·토론 보기</a></p>
         <button type="button" id="refresh-questions" hidden>새로 고침</button>
         <p id="chapter-questions-status" role="status"></p>
         <ul id="chapter-questions"></ul>
+      </details>
+      <details id="saved-passages">
+        <summary>저장한 문단</summary>
+        <p id="saved-passages-status">문단을 선택한 뒤 저장하면 이 브라우저에서 다시 열 수 있습니다.</p>
+        <ul id="saved-passage-list"></ul>
       </details>
       <p><a href="https://github.com/Maokami/vliw-compiler-book-public/issues?q=is%3Aissue+%22%5Bch06-modulo%5D%22+in%3Atitle">이 장의 수정 제안과 처리 상태</a></p>
     </section>
