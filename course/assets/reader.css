@@ -106,7 +106,53 @@
 body:has(.passage-actions:not([hidden])) .passage-status { bottom: auto; top: 4rem; }
 .passage-notice { padding: .5rem; border-inline-start: 3px solid currentColor; }
 
+.reader-compose button { margin: .25rem .25rem .25rem 0; }
+.reader-intake {
+  inline-size: min(34rem, calc(100% - 1.25rem));
+  max-block-size: min(46rem, calc(100dvh - 1.25rem));
+  box-sizing: border-box;
+  overflow: auto;
+  padding: clamp(.75rem, 4vw, 1.5rem);
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
+}
+.reader-intake::backdrop { background: rgb(0 0 0 / .55); }
+.reader-intake :is(h2, p, blockquote) { margin: 0; }
+.reader-intake form, .reader-intake label { display: grid; gap: .45rem; }
+.reader-intake form { gap: .8rem; }
+.reader-intake blockquote {
+  max-block-size: 7rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding-inline-start: .65rem;
+  border-inline-start: 3px solid var(--line-2);
+}
+.reader-intake .intake-consent {
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: .55rem;
+}
+.reader-intake input[type="checkbox"] { inline-size: 1.25rem; block-size: 1.25rem; }
+.reader-intake :is(input, textarea, select, button) {
+  min-inline-size: 0;
+  padding: .45rem;
+  color: var(--ink);
+  background: var(--surface-2);
+  border: 1px solid var(--line-2);
+  border-radius: .4rem;
+  font: inherit;
+}
+.reader-intake :is(input, select, button) { min-block-size: 2.75rem; }
+.reader-intake input[type="checkbox"] { min-block-size: 1.25rem; }
+.reader-intake textarea { resize: vertical; }
+.reader-intake footer { display: flex; justify-content: end; flex-wrap: wrap; gap: .5rem; }
+.reader-intake button[type="submit"]:enabled { color: var(--accent-ink); background: var(--accent); }
+.reader-intake button:disabled { opacity: .6; }
+
 @media print {
-  .reader-jumps, .reader-tools, .passage-actions, .passage-status, .passage-notice { display: none !important; }
+  .reader-jumps, .reader-tools, .passage-actions, .passage-status, .passage-notice, .reader-intake { display: none !important; }
   .passage-current, [data-passage]:target { outline: none; }
 }
